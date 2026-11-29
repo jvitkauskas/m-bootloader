@@ -540,6 +540,10 @@ fn chip_select(sel: bool) {
                 }
                 ch.wel = false;
             }
+            // UC25HQ80: 31h is not in the command table (on the Puya it writes the configure register, not SR2)
+            #[cfg(sim_ucun)]
+            0x31 => ch.wel = false,
+            #[cfg(not(sim_ucun))]
             0x31 => {
                 if ch.wel && ch.pn >= 1 && !sim().ignore_wrsr {
                     sim().sr2 = ch.pbuf[0];
@@ -686,6 +690,11 @@ fn chip_byte(tx: u8, rx: bool, w: u32) -> u8 {
                     0xFF
                 };
                 if (ch.cmd == 0x6B && sim().bad_quad) || (ch.cmd == 0x3B && sim().bad_dual) {
+                    out = !out;
+                }
+                // QE clear: IO2/IO3 are still WP#/HOLD#, so quad data is not valid
+                #[cfg(sim_ucun)]
+                if ch.cmd == 0x6B && sim().sr2 & 2 == 0 {
                     out = !out;
                 }
                 ch.rd += 1;
@@ -1250,6 +1259,17 @@ pub fn sim_reset() {
     // QE already set
     sim.sr2 = 0x02;
     sim.combined_wrsr = true;
+    // UC25HQ80 (0xB36014): factory status 00h, so QE is clear
+    #[cfg(sim_ucun)]
+    {
+        sim.jedec = 0xB36014;
+        sim.sr2 = 0;
+    }
+    // stress: the 2-byte 01h write does not reach SR2 either, so QE never sets
+    #[cfg(all(sim_ucun, sim_ucun_no_qe))]
+    {
+        sim.combined_wrsr = false;
+    }
     sim.busy_polls = 3;
     sim.chip_id = 0;
     // GPIO dir after reset: inputs
