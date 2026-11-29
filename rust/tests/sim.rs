@@ -689,12 +689,9 @@ fn chip_byte(tx: u8, rx: bool, w: u32) -> u8 {
                 } else {
                     0xFF
                 };
-                if (ch.cmd == 0x6B && sim().bad_quad) || (ch.cmd == 0x3B && sim().bad_dual) {
-                    out = !out;
-                }
-                // QE clear: IO2/IO3 are still WP#/HOLD#, so quad data is not valid
-                #[cfg(sim_ucun)]
-                if ch.cmd == 0x6B && sim().sr2 & 2 == 0 {
+                // QE clear: IO2/IO3 are still WP#/HOLD#, so quad data is not valid (one fault or both: invert once)
+                let qe_clear = cfg!(sim_ucun) && sim().sr2 & 2 == 0;
+                if (ch.cmd == 0x6B && (sim().bad_quad || qe_clear)) || (ch.cmd == 0x3B && sim().bad_dual) {
                     out = !out;
                 }
                 ch.rd += 1;
