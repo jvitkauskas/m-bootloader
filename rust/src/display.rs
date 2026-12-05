@@ -78,6 +78,43 @@ struct Display {
     pixels: Pixels,
 }
 
+/// The SD card on the panel's lines (docs/SPEC.md §11.5): stage 1's only, and the simulated chip's, which runs stage 1.
+#[cfg(any(stage1, boot_sim))]
+mod card {
+    use crate::Global;
+    use crate::platform::{hal_fault, hal_fault_clear};
+
+    /// Whether the card answered when the screen was last set up, for the menu to take.
+    static FOUND: Global<Option<bool>> = Global::new(None);
+
+    /// Starts the card, and says whether it answered. A timeout in it is not the panel's or the flash's: a fault it
+    /// raises is cleared, unless one was latched before, as in `Display::delay`, so later flash DMA still runs.
+    fn probe() -> bool {
+        let prior = hal_fault();
+        let found = crate::sdboot::sd_probe(60);
+        if !prior {
+            hal_fault_clear();
+        }
+        found
+    }
+
+    /// For the screen's set-up, before the panel's own.
+    #[cfg_attr(lifecycle_test, allow(dead_code))]
+    pub(super) fn start() {
+        FOUND.set(Some(probe()));
+    }
+
+    /// Whether a card answers, for the menu: what the screen's last set-up found, once, so that the card is not
+    /// started twice in a row; else a start of its own.
+    pub fn card() -> bool {
+        let found = FOUND.read();
+        FOUND.set(None);
+        found.unwrap_or_else(probe)
+    }
+}
+#[cfg(any(stage1, boot_sim))]
+pub use card::card;
+
 static DISPLAY: Global<Display> = Global::new(Display {
     cs: (0, 0),
     dc: (0, 0),
@@ -232,16 +269,10 @@ impl Display {
         SPI1_BAUD.write(4);
         // A card still in SD mode from power-on reads its CMD line, the panel's data, whatever its CS says, so the
         // panel's traffic reaches it as commands and can leave it refusing ACMD41 (0x05, illegal) until it loses
-        // power. Put it in SPI mode first, where it hears only what it's selected for.
-        // A timeout in it isn't the panel's: a fault it raised is cleared, as in `delay`, so later flash DMA still runs.
-        #[cfg(stage1)]
-        {
-            let prior = hal_fault();
-            crate::sdboot::sd_probe(60);
-            if !prior {
-                hal_fault_clear();
-            }
-        }
+        // power. Put it in SPI mode first, where it hears only what it's selected for (docs/SPEC.md §11.5).
+        // (Not the flash loader's set-up, which the simulated chip also runs.)
+        #[cfg(any(stage1, all(boot_sim, not(lifecycle_test))))]
+        card::start();
         if fm1 {
             self.burst(1, &[]);
             self.delay(150);

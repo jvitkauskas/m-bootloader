@@ -18,7 +18,7 @@ use crate::platform::{
     Chip, flash_capacity, flash_init, flash_jedec, flash_read_width, flash_release, hal_delay_us,
     hal_efuse, hal_fault_clear, hal_reset, hal_xip,
 };
-use crate::sdboot::{sd_probe, sd_stage2};
+use crate::sdboot::sd_stage2;
 use crate::stage0::rom_download;
 use crate::{Aligned, Global, contract, display, text};
 
@@ -545,7 +545,7 @@ fn menu(work: &mut Work, retained: &mut Retained) -> bool {
         work.first_chunk_mut().unwrap(),
         Some(&mut updates),
     );
-    let card = sd_probe(60);
+    let card = display::card();
     let (mut selection, mut last, mut previous, mut stable) = (0, 0, 0, 0);
     let mut first_draw = true;
     loop {
