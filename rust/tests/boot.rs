@@ -95,6 +95,10 @@ pub(super) struct Test {
     pub(super) resets: u32,
     sd_calls: u32,
     sd_card: bool,
+    /// Starts of the card, the panel's commands that had come before the first, and whether a start latches a fault.
+    probes: u32,
+    probe_cmds: u32,
+    probe_faults: bool,
     sd_leaves_spi_off: bool,
     sd_result: Option<Text>,
     /// Stage 2 returns from the second call on (`sd_result` is for the first), and whether the first call's
@@ -138,6 +142,9 @@ static T: Global<Test> = Global::new(Test {
     resets: 0,
     sd_calls: 0,
     sd_card: false,
+    probes: 0,
+    probe_cmds: 0,
+    probe_faults: false,
     sd_leaves_spi_off: false,
     sd_result: None,
     sd_returns_later: false,
@@ -210,6 +217,16 @@ pub(super) const SPI1_CON: Reg = Reg::at::<0x11d00>();
 
 // The card is on the panel's bus, which the simulated chip doesn't model; these stand in for rust/src/sdboot.rs.
 pub fn sd_probe(_lsb_mhz: u32) -> bool {
+    sim_flush();
+    t().probes += 1;
+    if t().probes == 1 {
+        t().probe_cmds = sim().ncmd;
+    }
+    if t().probe_faults {
+        // A wait that never ends, as a card's start can time out: it latches the fault the flash's DMA looks at.
+        crate::platform::wait_mask(Reg::at::<0x1f0_0000>(), 1, true);
+        check!(crate::platform::hal_fault());
+    }
     t().sd_card
 }
 
@@ -346,6 +363,7 @@ fn t_reset_boot_state() {
     unsafe { boot_test_reset() };
     t().sd_calls = 0;
     t().sd_card = false;
+    (t().probes, t().probe_cmds, t().probe_faults) = (0, 0, false);
     t().sd_result = None;
     t().sd_returns_later = false;
     t().sd_reason_before = false;
@@ -1227,6 +1245,17 @@ fn t_sd_menu() {
     check!(t_go() == END_TIMEOUT);
     check!(t_row_is(8, "> SD CARD"));
     check!(t_row_is(9, "  DOWNLOAD MODE"));
+    // §11.5: the screen's set-up started it before any of the panel's commands, and the menu took what it found
+    // rather than starting it again.
+    check!(t().probes == 1 && t().probe_cmds == 0);
+    // A start that times out leaves no fault behind, which would stop the flash being read.
+    t_prep(4);
+    t().sd_card = true;
+    t().probe_faults = true;
+    sim().limit = 2_500_000;
+    check!(t_go() == END_TIMEOUT);
+    check!(t().probes == 1 && !crate::platform::hal_fault());
+    check!(t_row_is(8, "> SD CARD"));
     // A failure shows in the menu, which stays usable.
     t_prep(4);
     t().sd_card = true;
