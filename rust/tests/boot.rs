@@ -565,7 +565,13 @@ fn t_normal() {
             continue;
         }
         t_prep(f);
-        sim().jedec = if SMK { 0xeb6014 } else { 0x856014 };
+        sim().jedec = if cfg!(sim_ucun) {
+            0xb36014
+        } else if SMK {
+            0xeb6014
+        } else {
+            0x856014
+        };
         sim().limit = 1_000_000;
         check!(t_go() == END_APP);
         check!(sim().startup_us > 0 && sim().startup_us < 100_000);
