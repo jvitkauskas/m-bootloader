@@ -230,6 +230,18 @@ impl Display {
         gpio_output(self.dc.0, self.dc.1, false);
         SPI1_CON.write(0x4021);
         SPI1_BAUD.write(4);
+        // A card still in SD mode from power-on reads its CMD line, the panel's data, whatever its CS says, so the
+        // panel's traffic reaches it as commands and can leave it refusing ACMD41 (0x05, illegal) until it loses
+        // power. Put it in SPI mode first, where it hears only what it's selected for.
+        // A timeout in it isn't the panel's: a fault it raised is cleared, as in `delay`, so later flash DMA still runs.
+        #[cfg(stage1)]
+        {
+            let prior = hal_fault();
+            crate::sdboot::sd_probe(60);
+            if !prior {
+                hal_fault_clear();
+            }
+        }
         if fm1 {
             self.burst(1, &[]);
             self.delay(150);
