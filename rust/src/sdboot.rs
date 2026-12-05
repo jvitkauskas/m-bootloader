@@ -135,7 +135,9 @@ impl Card {
             if r == 0 {
                 break;
             }
-            hal_delay_us(1000);
+            if !hal_delay_us(1000) {
+                return false;
+            }
         }
         self.hc = false;
         if r == 0 && v2 && cmd(58, 0) == 0 {
