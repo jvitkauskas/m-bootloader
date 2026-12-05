@@ -362,8 +362,7 @@ yet**:
 | Flash loader | 5,376 | 5,352 |
 
 Stage 0 is as it was, byte for byte, and the RAM stage is the same size with a few dozen bytes changed. The flash
-loader still says it is 1.4, with other bytes than the released 1.4 has: what it does is unchanged, and its version
-is for the next release to decide.
+loader is 1.5 from 3.1: what it does is unchanged from 1.4, and its version tells the two builds apart.
 
 ### Not as it was
 

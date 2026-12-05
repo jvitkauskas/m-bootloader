@@ -420,7 +420,7 @@ fn test_identity() {
     let device = [0xfc, 10, 3, 0, 0x14, 0x60, 0xeb, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     let buffer = [0xfc, 0x14, 0, 0, 0x10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     let identity = [
-        0xfc, 0x40, b'M', b'F', b'L', b'R', b'1', b'.', b'4', 0, 1, 0xc2, 0, 0, 15, 96,
+        0xfc, 0x40, b'M', b'F', b'L', b'R', b'1', b'.', b'5', 0, 1, 0xc2, 0, 0, 15, 96,
     ];
     reply(0xfc09);
     expected_reply(&key);
