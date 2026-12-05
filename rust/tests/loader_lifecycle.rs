@@ -12,7 +12,7 @@ use core::ffi::c_void;
 use core::ptr::fn_addr_eq;
 
 /// What the loader answers to FC40 from its third byte: "MFLR", and its version.
-const IDENTITY: &[u8; 7] = b"MFLR1.4";
+const IDENTITY: &[u8; 7] = b"MFLR1.5";
 
 /// The ROM's slot for a plug-in's handler.
 static REGISTRATION: Global<u32> = Global::new(0);
