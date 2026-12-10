@@ -44,13 +44,14 @@ Every other test is as it was, and links the Rust through `include/*.h`.
 One crate, `rust/src/lib.rs`, compiled once for each image with the `--cfg` names the Makefile gives it (`stage0`,
 `stage1`, `smk`, `ram_stage`, ...). It needs:
 
-- **pi32v2 LLVM `23.1.6-2`** (`TOOLCHAIN=`). 2.4 was built with 23.1.5-5.
+- **pi32v2 LLVM `23.1.7-2`** (`TOOLCHAIN=`). 2.4 was built with 23.1.5-5, 3.0 and 3.1 with 23.1.6-2. 3.1's
+  images come out the same, byte for byte, with both.
 - **The pi32v2 Rust compiler `1.100.0-1`** (`PI32V2_RUST=`), a release of
-  [pi32v2-rust](https://github.com/jvitkauskas/pi32v2-rust) built on that LLVM.
+  [pi32v2-rust](https://github.com/jvitkauskas/pi32v2-rust) built on LLVM 23.1.6-2.
 - **cargo**, to build `core` from the compiler's sources once (`rust/sysroot`), and any recent rustc for the tests.
 
 ```sh
-make TOOLCHAIN=<pi32v2-llvm 23.1.6-2> PI32V2_RUST=<pi32v2-rust 1.100.0-1> test
+make TOOLCHAIN=<pi32v2-llvm 23.1.7-2> PI32V2_RUST=<pi32v2-rust 1.100.0-1> test
 ```
 
 CI (`.github/workflows/build.yml`) downloads both releases and checks them against their checksums.
