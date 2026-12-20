@@ -58,7 +58,7 @@ struct Bus {
     bus_state: u32,
     selected: bool,
     present: bool,
-    read_fails: bool,
+    fail_lba: Option<u32>,
     command: [u8; 6],
     reply: [u8; 600],
     command_len: usize,
@@ -73,7 +73,7 @@ static BUS: Global<Bus> = Global::new(Bus {
     bus_state: 0,
     selected: false,
     present: false,
-    read_fails: false,
+    fail_lba: None,
     command: [0; 6],
     reply: [0; 600],
     command_len: 0,
@@ -128,7 +128,7 @@ impl Bus {
             if high_lba != 0 && arg >= high_lba {
                 arg = arg.wrapping_sub(high_lba).wrapping_add(SECTORS - SPC);
             }
-            if self.read_fails || arg >= SECTORS {
+            if self.fail_lba == Some(arg) || arg >= SECTORS {
                 self.answer(4);
                 return;
             }
@@ -496,9 +496,9 @@ fn sdboot() {
     assert!(same(run(), "SD UNSUPPORTED"));
     good_card(PARTITION, menu);
     assert!(init());
-    bus().read_fails = true;
+    bus().fail_lba = Some(0);
     assert!(same(load(), "NO SD CARD"));
-    bus().read_fails = false;
+    bus().fail_lba = None;
     check_exfat(menu);
 
     println!(
@@ -522,6 +522,11 @@ fn ex_entry(name: &str, dir: bool, first: u32, length: u32, linear: bool) -> [u8
     for (i, b) in name.bytes().enumerate() {
         set[66 + 2 * i] = b;
     }
+    ex_set_checksum(&mut set);
+    set
+}
+
+fn ex_set_checksum(set: &mut [u8]) {
     let mut sum = 0u16;
     for (i, &v) in set.iter().enumerate() {
         if i != 2 && i != 3 {
@@ -529,7 +534,6 @@ fn ex_entry(name: &str, dir: bool, first: u32, length: u32, linear: bool) -> [u8
         }
     }
     put16(&mut set[2..], sum);
-    set
 }
 
 fn ex_card(base: u32, menu: &[u8], linear: bool) {
@@ -548,15 +552,7 @@ fn ex_card(base: u32, menu: &[u8], linear: bool) {
     b[109] = 1;
     b[110] = 1;
     put16(&mut b[510..], 0xaa55);
-    let mut sum = 0u32;
-    for (i, &byte) in b[..11 * 512].iter().enumerate() {
-        if ![106, 107, 112].contains(&i) {
-            sum = sum.rotate_right(1).wrapping_add(byte as u32);
-        }
-    }
-    for word in b[11 * 512..12 * 512].chunks_exact_mut(4) {
-        put32(word, sum);
-    }
+    ex_boot_checksum(b);
     FAT.set(BOOT.read() + 24 * 512);
     DATA_START.set(base + 40);
     set_fat(2, 5);
@@ -564,6 +560,9 @@ fn ex_card(base: u32, menu: &[u8], linear: bool) {
     // MBOOT crosses a nonconsecutive cluster boundary. MENU.BIN crosses a sector.
     let folder = ex_entry("mBoOt", true, 6, 2 * CLUSTER as u32, linear);
     cluster(2)[..CLUSTER - 32].fill(1);
+    for (i, kind) in [0x81, 0x82, 0x83].into_iter().enumerate() {
+        cluster(2)[i * 32] = kind;
+    }
     cluster(2)[CLUSTER - 32..CLUSTER].copy_from_slice(&folder[..32]);
     cluster(5)[..64].copy_from_slice(&folder[32..]);
     cluster(6)[..CLUSTER].fill(1);
@@ -591,6 +590,18 @@ fn ex_card(base: u32, menu: &[u8], linear: bool) {
     }
 }
 
+fn ex_boot_checksum(b: &mut [u8]) {
+    let mut sum = 0u32;
+    for (i, &byte) in b[..11 * 512].iter().enumerate() {
+        if ![106, 107, 112].contains(&i) {
+            sum = sum.rotate_right(1).wrapping_add(byte as u32);
+        }
+    }
+    for word in b[11 * 512..12 * 512].chunks_exact_mut(4) {
+        put32(word, sum);
+    }
+}
+
 fn check_exfat(menu: &[u8]) {
     for base in [0, PARTITION] {
         for linear in [true, false] {
@@ -598,6 +609,12 @@ fn check_exfat(menu: &[u8]) {
             assert!(run().is_none() && loaded(menu));
         }
     }
+    // A read failure in the boot region, FAT, directory or image is an I/O error.
+    for rel in [1, 11, 24, 40, 40 + (10 - 2) * SPC] {
+        bus().fail_lba = Some(PARTITION + rel);
+        assert!(same(run(), "SD READ ERROR"), "sector {rel}");
+    }
+    bus().fail_lba = None;
     disk()[BOOT.read() + 512] ^= 1;
     assert!(same(run(), "SD UNSUPPORTED"));
     ex_card(0, menu, true);
@@ -612,5 +629,56 @@ fn check_exfat(menu: &[u8]) {
     ex_card(0, menu, true);
     cluster(10)[3] ^= 1;
     assert!(same(run(), "BAD MENU.BIN"));
+    // Keep checksums valid so failures exercise the field checks themselves.
+    for (at, value) in [
+        (105, 2),
+        (108, 10),
+        (109, 17),
+        (110, 2),
+        (76, 1),
+        (80, 23),
+        (84, 15),
+        (84, 17),
+        (92, 0xff),
+    ] {
+        ex_card(PARTITION, menu, true);
+        let b = &mut disk()[BOOT.read()..];
+        b[at] = value;
+        ex_boot_checksum(b);
+        assert!(same(run(), "SD UNSUPPORTED"), "boot offset {at}");
+    }
+    // The last sector may be exactly u32::MAX.
+    for extra in [0, 1] {
+        ex_card(PARTITION, menu, true);
+        let b = &mut disk()[BOOT.read()..];
+        put32(&mut b[72..], u32::MAX - PARTITION + 1 + extra);
+        ex_boot_checksum(b);
+        if extra == 0 {
+            assert!(run().is_none() && loaded(menu));
+        } else {
+            assert!(same(run(), "SD UNSUPPORTED"));
+        }
+    }
+    // Wrong secondary count, kind, name length, valid length or UTF-16 high byte.
+    for (at, value) in [(1, 3), (4, 0x10), (35, 7), (40, 0), (67, 1)] {
+        ex_card(0, menu, true);
+        let set = &mut cluster(7)[480..576];
+        set[at] = value;
+        ex_set_checksum(set);
+        assert!(same(run(), NO_MENU), "file set offset {at}");
+    }
+    // The second cluster still holds MENU.BIN, but it is outside the directory.
+    for linear in [false, true] {
+        ex_card(0, menu, linear);
+        let folder = ex_entry("MBOOT", true, 6, CLUSTER as u32, linear);
+        cluster(2)[CLUSTER - 32..CLUSTER].copy_from_slice(&folder[..32]);
+        cluster(5)[..64].copy_from_slice(&folder[32..]);
+        assert!(same(run(), NO_MENU));
+    }
+    ex_card(0, menu, true);
+    let b = &mut disk()[..];
+    put32(&mut b[92..], 5); // Cluster 6 is the last in the heap.
+    ex_boot_checksum(b);
+    assert!(same(run(), NO_MENU));
     println!("PASS: exFAT lookup, fragmented and contiguous loads, checksums and size limits");
 }

@@ -979,7 +979,7 @@ The bootloader touches the card only when stage 1 sets up the screen and while t
 
 The image is `/MBOOT/MENU.BIN` on a FAT32 or exFAT volume with 512-byte sectors, either in the MBR's first partition or with no partition table. The bootloader only reads the card. On FAT32 it matches both names as 8.3 names.
 
-On exFAT, the reader supports a single FAT and 32-bit sector addresses. It checks the main boot region checksum and follows both contiguous and FAT-chained streams. Each name must occupy a three-entry set (file, stream extension and one file name), with a valid set checksum and equal valid data length and data length. It matches the two fixed names in UTF-16, ignoring ASCII case. The reader does not use a backup boot region, allocation bitmap or up-case table.
+On exFAT revision 1.x, the reader supports a single FAT and 32-bit sector addresses. It checks the main boot region checksum and follows both contiguous and FAT-chained streams. Each name must occupy a three-entry set (file, stream extension and one file name), with a valid set checksum and equal valid data length and data length. It matches the two fixed names in UTF-16, ignoring ASCII case. A name with an unsupported entry set is skipped and can therefore result in `NO /MBOOT/MENU.BIN`. The reader does not use a backup boot region, allocation bitmap or up-case table.
 
 The image is a flat binary:
 

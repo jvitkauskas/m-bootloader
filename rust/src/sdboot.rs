@@ -23,6 +23,7 @@ const CS: (u32, u32) = if cfg!(smk) { (2, 8) } else { (2, 7) };
 const DO: (u32, u32) = if cfg!(smk) { (1, 5) } else { (2, 8) };
 const NO_MENU: Text = text!("NO /MBOOT/MENU.BIN");
 const READ_ERROR: Text = text!("SD READ ERROR");
+const INVALID: Text = text!("SD UNSUPPORTED");
 const BAD_MENU: Text = text!("BAD MENU.BIN");
 type Block = [u8; 512];
 
@@ -179,20 +180,20 @@ impl Card {
         c.wrapping_sub(2) < self.clusters
     }
 
-    fn next(&mut self, c: u32, contiguous: bool) -> u32 {
+    fn next(&mut self, c: u32, contiguous: bool) -> Option<u32> {
         if contiguous {
-            return c + 1;
+            return Some(c + 1);
         }
         if !rd(self.hc, self.fat_lba + c / 128, &mut self.block) {
-            return 0;
+            return None;
         }
         let at = (c % 128 * 4) as usize;
         let value = le32(&self.block, at);
-        if self.exfat {
+        Some(if self.exfat {
             value
         } else {
             value & 0x0fff_ffff
-        }
+        })
     }
 
     fn find(&mut self, file: bool, found: &mut Stream) -> Option<Text> {
@@ -260,13 +261,19 @@ impl Card {
                     }
                 }
             }
-            cluster = self.next(cluster, contiguous);
+            if self.exfat && left == 0 {
+                return Some(NO_MENU);
+            }
+            let Some(next) = self.next(cluster, contiguous) else {
+                return Some(READ_ERROR);
+            };
+            cluster = next;
         }
         Some(NO_MENU)
     }
 
     // Check the main boot region. Sector 0 is already in the buffer.
-    fn boot_checksum_ok(&mut self, base: u32) -> bool {
+    fn check_boot_region(&mut self, base: u32) -> Option<Text> {
         let mut sum = 0u32;
         for sector in 0..11 {
             for (i, &b) in self.block.iter().enumerate() {
@@ -275,14 +282,15 @@ impl Card {
                 }
             }
             if !rd(self.hc, base + sector + 1, &mut self.block) {
-                return false;
+                return Some(READ_ERROR);
             }
         }
-        self.block
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .all(|word| u32::from_le_bytes(*word) == sum)
+        for word in self.block.as_chunks::<4>().0 {
+            if u32::from_le_bytes(*word) != sum {
+                return Some(INVALID);
+            }
+        }
+        None
     }
 
     fn load(&mut self) -> Option<Text> {
@@ -297,7 +305,6 @@ impl Card {
             }
         }
         let b = &self.block;
-        const INVALID: Text = text!("SD UNSUPPORTED");
         self.exfat = exfat(b);
         let root;
         if self.exfat {
@@ -306,15 +313,16 @@ impl Card {
             let heap = le32(b, 88);
             let sectors = le32(b, 72);
             self.clusters = le32(b, 92);
-            if b[108] != 9
+            if b[105] != 1
+                || b[108] != 9
                 || b[109] > 16
                 || b[110] != 1
                 || le16(b, 510) != 0xaa55
                 || le32(b, 76) != 0
-                || sectors > u32::MAX - base
                 || fat < 24
                 || fat >= heap
                 || heap >= sectors
+                || sectors - 1 > u32::MAX - base
                 || length > heap - fat
                 || length <= (self.clusters.wrapping_add(1) / 128)
                 || self.clusters > (sectors - heap) >> b[109]
@@ -325,8 +333,8 @@ impl Card {
             self.fat_lba = base + fat;
             self.data_lba = base + heap;
             root = le32(b, 96);
-            if !self.boot_checksum_ok(base) {
-                return Some(INVALID);
+            if let Some(error) = self.check_boot_region(base) {
+                return Some(error);
             }
         } else {
             if le16(b, 11) != 512 || le16(b, 17) != 0 || b[13] == 0 {
@@ -380,7 +388,10 @@ impl Card {
             if blocks.len() == 0 {
                 break;
             }
-            c = self.next(c, contiguous);
+            let Some(next) = self.next(c, contiguous) else {
+                return Some(READ_ERROR);
+            };
+            c = next;
         }
         let (body, trailer) = image[..size as usize].split_at(size as usize - 8);
         let trailer: &[u8; 8] = trailer.try_into().unwrap();
