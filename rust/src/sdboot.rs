@@ -249,6 +249,7 @@ impl Card {
                     } else {
                         if state == 2
                             && e[0] == 0xc1
+                            && e[1] & 3 == 0 // File name entries have no allocation.
                             && checksum(sum, e) == expected
                             && long.iter().enumerate().all(|(i, &b)| {
                                 le16(e, 2 + i * 2) == b as u16
@@ -313,6 +314,7 @@ impl Card {
             let heap = le32(b, 88);
             let sectors = le32(b, 72);
             self.clusters = le32(b, 92);
+            root = le32(b, 96);
             if b[105] != 1
                 || b[108] != 9
                 || b[109] > 16
@@ -326,13 +328,13 @@ impl Card {
                 || length > heap - fat
                 || length <= (self.clusters.wrapping_add(1) / 128)
                 || self.clusters > (sectors - heap) >> b[109]
+                || !self.cluster_ok(root)
             {
                 return Some(INVALID);
             }
             self.spc = 1 << b[109];
             self.fat_lba = base + fat;
             self.data_lba = base + heap;
-            root = le32(b, 96);
             if let Some(error) = self.check_boot_region(base) {
                 return Some(error);
             }

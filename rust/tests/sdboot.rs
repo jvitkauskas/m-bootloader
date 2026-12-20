@@ -499,11 +499,10 @@ fn sdboot() {
     bus().fail_lba = Some(0);
     assert!(same(load(), "NO SD CARD"));
     bus().fail_lba = None;
-    check_exfat(menu);
-
     println!(
         "PASS: card probe, /MBOOT/MENU.BIN lookup and load, and refusals on generated FAT32 images"
     );
+    check_exfat(menu);
 }
 
 // Minimal exFAT test sectors. No allocation bitmap or up-case table is needed by this reader.
@@ -553,6 +552,9 @@ fn ex_card(base: u32, menu: &[u8], linear: bool) {
     b[110] = 1;
     put16(&mut b[510..], 0xaa55);
     ex_boot_checksum(b);
+    // Both fields may change without rewriting the boot checksum.
+    b[106] = 2; // VolumeDirty
+    b[112] = 0xff; // PercentInUse unknown
     FAT.set(BOOT.read() + 24 * 512);
     DATA_START.set(base + 40);
     set_fat(2, 5);
@@ -610,19 +612,32 @@ fn check_exfat(menu: &[u8]) {
         }
     }
     // A read failure in the boot region, FAT, directory or image is an I/O error.
-    for rel in [1, 11, 24, 40, 40 + (10 - 2) * SPC] {
+    for rel in [0, 1, 11, 24, 40, 40 + (10 - 2) * SPC] {
         bus().fail_lba = Some(PARTITION + rel);
         assert!(same(run(), "SD READ ERROR"), "sector {rel}");
     }
+    // Put the file chain in a different FAT sector from the directory chains.
+    ex_card(0, menu, false);
+    cluster(9)[480..576].copy_from_slice(&ex_entry(
+        "menu.bin",
+        false,
+        128,
+        menu.len() as u32,
+        false,
+    ));
+    bus().fail_lba = Some(25);
+    assert!(same(run(), "SD READ ERROR"));
     bus().fail_lba = None;
     disk()[BOOT.read() + 512] ^= 1;
     assert!(same(run(), "SD UNSUPPORTED"));
     ex_card(0, menu, true);
     cluster(7)[482] ^= 1;
     assert!(same(run(), NO_MENU));
-    ex_card(0, menu, true);
-    cluster(7)[480..576].copy_from_slice(&ex_entry("menu.bin", false, 10, STAGE2_MAX + 1, true));
-    assert!(same(run(), "BAD MENU.BIN"));
+    for size in [15, STAGE2_MAX + 1] {
+        ex_card(0, menu, true);
+        cluster(7)[480..576].copy_from_slice(&ex_entry("menu.bin", false, 10, size, true));
+        assert!(same(run(), "BAD MENU.BIN"));
+    }
     ex_card(0, menu, false);
     set_fat(10, u32::MAX);
     assert!(same(run(), "BAD MENU.BIN"));
@@ -640,6 +655,9 @@ fn check_exfat(menu: &[u8]) {
         (84, 15),
         (84, 17),
         (92, 0xff),
+        (96, 1), // root below the cluster heap
+        (97, 8), // root past the last cluster
+        (510, 0),
     ] {
         ex_card(PARTITION, menu, true);
         let b = &mut disk()[BOOT.read()..];
@@ -659,14 +677,37 @@ fn check_exfat(menu: &[u8]) {
             assert!(same(run(), "SD UNSUPPORTED"));
         }
     }
-    // Wrong secondary count, kind, name length, valid length or UTF-16 high byte.
-    for (at, value) in [(1, 3), (4, 0x10), (35, 7), (40, 0), (67, 1)] {
+    // Deleted or unsupported entries, inconsistent lengths, invalid flags and lookalike names.
+    for (at, value) in [
+        (0, 0x05),
+        (1, 3),
+        (4, 0x10),
+        (32, 0x40),
+        (33, 0),
+        (35, 7),
+        (40, 0),
+        (44, 1),
+        (60, 1),
+        (64, 0x41),
+        (65, 1),
+        (65, 2),
+        (67, 1),
+        (74, b'N'), // The dot in MENU.BIN must not match dot + 32.
+    ] {
         ex_card(0, menu, true);
         let set = &mut cluster(7)[480..576];
         set[at] = value;
         ex_set_checksum(set);
         assert!(same(run(), NO_MENU), "file set offset {at}");
     }
+    ex_card(0, menu, true);
+    cluster(6)[0] = 0; // End marker before the matching entry.
+    assert!(same(run(), NO_MENU));
+    ex_card(0, menu, true);
+    let file = ex_entry("MBOOT", false, 6, 2 * CLUSTER as u32, true);
+    cluster(2)[CLUSTER - 32..CLUSTER].copy_from_slice(&file[..32]);
+    cluster(5)[..64].copy_from_slice(&file[32..]);
+    assert!(same(run(), NO_MENU));
     // The second cluster still holds MENU.BIN, but it is outside the directory.
     for linear in [false, true] {
         ex_card(0, menu, linear);
@@ -675,10 +716,13 @@ fn check_exfat(menu: &[u8]) {
         cluster(5)[..64].copy_from_slice(&folder[32..]);
         assert!(same(run(), NO_MENU));
     }
-    ex_card(0, menu, true);
-    let b = &mut disk()[..];
-    put32(&mut b[92..], 5); // Cluster 6 is the last in the heap.
-    ex_boot_checksum(b);
-    assert!(same(run(), NO_MENU));
+    // The contiguous directory or file starts at the last cluster in the heap.
+    for (last, error) in [(6, NO_MENU), (10, "BAD MENU.BIN")] {
+        ex_card(0, menu, true);
+        let b = &mut disk()[..];
+        put32(&mut b[92..], last - 1);
+        ex_boot_checksum(b);
+        assert!(same(run(), error));
+    }
     println!("PASS: exFAT lookup, fragmented and contiguous loads, checksums and size limits");
 }
