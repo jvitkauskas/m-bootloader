@@ -26,15 +26,15 @@ jobs:
         id: toolchain
         uses: jvitkauskas/pi32v2-isa/.github/actions/setup-pi32v2@66ac37bb2ae40e5dbbd5588a6a7c2d7baf829d7f
         with:
-          version: pi32v2-23.1.7-2
+          version: pi32v2-23.1.8-3
       - name: Point the build at the toolchain
         shell: bash
         run: echo "TOOLCHAIN=${{ steps.toolchain.outputs.path }}" >> "$GITHUB_ENV"
       - name: Set up the pi32v2 Rust compiler, built on the toolchain's LLVM (checks the package's SHA-256)
         shell: bash
         env:
-          RELEASE: pi32v2-1.100.0-1
-          SHA256: efc89e3cd13b38a22d6698b3d965c0a754bda31c0299afc9b4d73f0a73595690
+          RELEASE: pi32v2-1.100.1-2
+          SHA256: 47f5ca30e782e077edfa2c35177d3cbc8082d69b23755cd092b22050c9df9af1
         run: |
           name=pi32v2-rust-${RELEASE#pi32v2-}-linux-x64
           cd "$RUNNER_TEMP"
