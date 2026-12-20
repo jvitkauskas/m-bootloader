@@ -77,6 +77,26 @@ Stage 0 shrank by 56 bytes on both boards. Packed stage 1 shrank by 114 bytes on
 The RAM figures use the linker's end address below stage 0's reserved data and stacks. The installer figures use
 the size of `ota.bin` inside the package, which can vary slightly with the embedded commit ID.
 
+### Tuning the two boot stages
+
+With the new compilers above, the default `RUST_OPT=z` build tunes the two boot stages separately. These are
+**free bytes** with and without those flags, holding the boot version at `3.1-e0c440c` and Upkr at `a9e56d9`.
+
+| Space | FM-1 before | FM-1 after | SMK-37 before | SMK-37 after |
+|---|---:|---:|---:|---:|
+| Boot payload | 2,133 | 2,339 | 1,664 | 1,848 |
+| RAM for code and data | 2,880 | 3,136 | 2,152 | 2,400 |
+| M-UPGRADE installer stream | 2,231 | 2,433 | 1,665 | 1,826 |
+
+Stage 0 stays uncompressed. Rust MIR inlining and disabling LLVM's machine sinking pass together cut it from
+2,720 to 2,624 bytes on both boards. MIR inlining also increases the size of stage 1, so only stage 0 uses it.
+
+Stage 1 uses different global merging, block placement and load optimisations (see `STAGE1_LINK_FLAGS` in the
+Makefile). With both stages tuned, packed stage 1 shrank by 110 bytes on FM-1 and 88 on SMK-37. Measure the
+complete payload when changing either stage. Stage 0's size sets the link address of stage 1, and smaller
+code can compress worse. For example, machine outlining with one extra pass on both links shrank the unpacked
+second stage by 124 and 132 bytes but grew the boot payload by 322 and 368 bytes respectively.
+
 ### Release 3.0
 
 Bytes, as released in 3.0. The package is the M-UPGRADE stream of
@@ -131,8 +151,8 @@ Each line is a measurement on this code.
 | Returning a 32-byte struct in an `Option` | two `memcpy` calls each time; parsing in place took half of `core.c` from +31% to +24% over C | in place |
 | The flash through a trait, where C's interface was a struct of function pointers and a context | stage 1: 16,636 against 16,728; payload 14,720 against 14,864 | the trait |
 | The unpacker on slices, with every access checked | stage 0: 2,836 against 2,780 | checked |
-| `-Zinline-mir=yes` | +104 on stage 1 | no |
-| `-global-merge-group-by-use=false` (linker) | SMK-37 stage 1 −56, payload −23; FM-1 payload +14; the C build +88 | no |
+| `-Zinline-mir=yes` | +104 on stage 1 in the original port | stage 0 only |
+| `-global-merge-group-by-use=false` (linker) | on LLVM 23.1.8-3, changing this alone for stage 1 saves 77 payload bytes on FM-1 and 47 on SMK-37 | stage 1 only |
 | `--icf=all` (linker) | loader −32, nothing else | no |
 | `-Zmerge-functions=disabled`, `-enable-merge-functions`, `core` at other opt-levels | no change | |
 | `-inline-threshold=N` (linker), 0 to 50 | no value was smaller than the default, for C or for Rust | no |

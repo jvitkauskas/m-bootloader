@@ -22,12 +22,16 @@ RUST_TESTS := $(wildcard rust/tests/*.rs)
 # What the RAM stage tells a host its version is.
 export STAGE_VERSION := $(shell cat VERSION)
 # Rust's optimisation level: z, the smallest (rust/PORT.md), with -inline-minsize-hint-threshold, which the linker and
-# rustc have from pi32v2-llvm 23.1.6-2 (without it z is far bigger, and does not fit). RUST_OPT=s builds without the
-# option, about 1% bigger.
+# rustc have from pi32v2-llvm 23.1.6-2 (without it z is far bigger, and does not fit). RUST_OPT=s skips the tuning.
 RUST_OPT ?= z
 ifeq ($(RUST_OPT),z)
 LINK += -mllvm -inline-minsize-hint-threshold=50
 RUST_HINT := -C llvm-args=-inline-minsize-hint-threshold=50
+# Stage 0 is stored as linked. For stage 1 measure the packed bytes as well as the linked size (rust/PORT.md).
+STAGE0_RUST_FLAGS := -Zinline-mir=yes
+STAGE0_LINK_FLAGS := -mllvm -disable-machine-sink
+STAGE1_LINK_FLAGS := -mllvm -global-merge-group-by-use=false -mllvm -tail-dup-placement=false \
+                     -mllvm -enable-load-pre=false -mllvm -simplifycfg-sink-common=false
 endif
 RUST_FLAGS := --target pi32v2-unknown-none --edition 2024 --crate-name mboot -C opt-level=$(RUST_OPT) -C codegen-units=1 -C debuginfo=0 -C symbol-mangling-version=v0 -Zunstable-options -C panic=immediate-abort $(RUST_HINT) --remap-path-prefix=$(CURDIR)=.
 RUST_LIB := lib/rustlib/pi32v2-unknown-none/lib
@@ -121,6 +125,7 @@ build/installer-host: tests/installer_host.rs $(HOST_TOOL)
 # A uses only our own freestanding objects with LTO, and an independent entry.
 define BOARD_template
 $$(eval $$(call RUST_template,build/$(1)/mboot.o,$(3)))
+build/$(1)/s0/mboot.o: private RUST_FLAGS += $(STAGE0_RUST_FLAGS)
 $$(eval $$(call RUST_template,build/$(1)/s0/mboot.o,$(3) stage0))
 $$(eval $$(call RUST_template,build/$(1)/s1/mboot.o,$(3) stage1 $$(RUST_TEST)))
 $$(eval $$(call RUST_template,build/$(1)/st/ota/mboot.o,$(3) ram_stage stage_ota))
@@ -136,7 +141,7 @@ build/$(1)/stage0.ld: tools/stage0.ld.S
 build/$(1)/stage0.keep: build/$(1)/s1/mboot.o
 	{ echo -u memcpy -u memset -u __udivsi3 -u __umodsi3; $(NM) -u $$< | sed -n '/ U _R/!s/^ *U /-u /p'; } > $$@
 build/$(1)/stage0.elf: build/$(1)/startup.o build/$(1)/s0/mboot.o $$(RUST_CORE_lto) build/$(1)/stage0.keep build/$(1)/stage0.ld
-	$(LINK) --plugin-opt=O3 --relax --gc-sections @build/$(1)/stage0.keep -T build/$(1)/stage0.ld -Map build/$(1)/stage0.map -o $$@ $$(filter %.o,$$^)
+	$(LINK) $(STAGE0_LINK_FLAGS) --plugin-opt=O3 --relax --gc-sections @build/$(1)/stage0.keep -T build/$(1)/stage0.ld -Map build/$(1)/stage0.map -o $$@ $$(filter %.o,$$^)
 build/$(1)/stage0.bin: build/$(1)/stage0.elf
 	$(OBJCOPY) -O binary -j .text $$< $$@
 # What stage 1 may call: stage 0's C names. Rust's own names stay inside stage 0, as stage 1 has its own of each.
@@ -145,7 +150,7 @@ build/$(1)/stage0.syms: build/$(1)/stage0.elf
 build/$(1)/stage1.ld: tools/stage1.ld.S build/$(1)/stage0.bin
 	$(CLANG) -E -P -x c -DSTAGE1_ORIGIN=$$$$((0x1c02000+$$$$(stat -c%s build/$(1)/stage0.bin))) $$< -o $$@
 build/$(1)/stage1.elf: build/$(1)/s1/mboot.o $$(RUST_CORE_lto) build/$(1)/stage0.syms build/$(1)/stage1.ld
-	$(LINK) --plugin-opt=O3 --relax --gc-sections --just-symbols=build/$(1)/stage0.syms -T build/$(1)/stage1.ld -Map build/$(1)/stage1.map -o $$@ $$(filter %.o,$$^)
+	$(LINK) $(STAGE1_LINK_FLAGS) --plugin-opt=O3 --relax --gc-sections --just-symbols=build/$(1)/stage0.syms -T build/$(1)/stage1.ld -Map build/$(1)/stage1.map -o $$@ $$(filter %.o,$$^)
 build/$(1)/stage1.bin: build/$(1)/stage1.elf
 	$(OBJCOPY) -O binary -j .text $$< $$@
 build/$(1)/stage1.pack: build/$(1)/stage1.bin build/upkr-test tools/pack_stage1.py
