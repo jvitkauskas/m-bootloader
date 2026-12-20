@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! rust/src/sdboot.rs against a simulated SPI card holding generated FAT32 images.
+//! rust/src/sdboot.rs against a simulated SPI card holding generated FAT32 and exFAT images.
 use crate::Global;
 use crate::formats::crc16;
 use crate::hw::{Text, bit};
@@ -493,14 +493,124 @@ fn sdboot() {
     assert!(same(run(), "NO SD CARD"));
     good_card(PARTITION, menu);
     put16(&mut disk()[BOOT.read() + 17..], 512); // FAT12/16's root entry count
-    assert!(same(run(), "SD NOT FAT32"));
+    assert!(same(run(), "SD UNSUPPORTED"));
     good_card(PARTITION, menu);
     assert!(init());
     bus().read_fails = true;
     assert!(same(load(), "NO SD CARD"));
     bus().read_fails = false;
+    check_exfat(menu);
 
     println!(
         "PASS: card probe, /MBOOT/MENU.BIN lookup and load, and refusals on generated FAT32 images"
     );
+}
+
+// Minimal exFAT test sectors. No allocation bitmap or up-case table is needed by this reader.
+fn ex_entry(name: &str, dir: bool, first: u32, length: u32, linear: bool) -> [u8; 96] {
+    let mut set = [0u8; 96];
+    set[0] = 0x85;
+    set[1] = 2;
+    set[4] = if dir { 0x10 } else { 0x20 };
+    set[32] = 0xc0;
+    set[33] = if linear { 3 } else { 1 };
+    set[35] = name.len() as u8;
+    put32(&mut set[40..], length);
+    put32(&mut set[52..], first);
+    put32(&mut set[56..], length);
+    set[64] = 0xc1;
+    for (i, b) in name.bytes().enumerate() {
+        set[66 + 2 * i] = b;
+    }
+    let mut sum = 0u16;
+    for (i, &v) in set.iter().enumerate() {
+        if i != 2 && i != 3 {
+            sum = sum.rotate_right(1).wrapping_add(v as u16);
+        }
+    }
+    put16(&mut set[2..], sum);
+    set
+}
+
+fn ex_card(base: u32, menu: &[u8], linear: bool) {
+    format(base);
+    let b = &mut disk()[BOOT.read()..];
+    b[..512].fill(0);
+    b[3..11].copy_from_slice(b"EXFAT   ");
+    put32(&mut b[72..], SECTORS - base);
+    put32(&mut b[80..], 24);
+    put32(&mut b[84..], 16);
+    put32(&mut b[88..], 40);
+    put32(&mut b[92..], (SECTORS - base - 40) / SPC);
+    put32(&mut b[96..], 2);
+    b[105] = 1;
+    b[108] = 9;
+    b[109] = 1;
+    b[110] = 1;
+    put16(&mut b[510..], 0xaa55);
+    let mut sum = 0u32;
+    for (i, &byte) in b[..11 * 512].iter().enumerate() {
+        if ![106, 107, 112].contains(&i) {
+            sum = sum.rotate_right(1).wrapping_add(byte as u32);
+        }
+    }
+    for word in b[11 * 512..12 * 512].chunks_exact_mut(4) {
+        put32(word, sum);
+    }
+    FAT.set(BOOT.read() + 24 * 512);
+    DATA_START.set(base + 40);
+    set_fat(2, 5);
+    set_fat(5, u32::MAX);
+    // MBOOT crosses a nonconsecutive cluster boundary. MENU.BIN crosses a sector.
+    let folder = ex_entry("mBoOt", true, 6, 2 * CLUSTER as u32, linear);
+    cluster(2)[..CLUSTER - 32].fill(1);
+    cluster(2)[CLUSTER - 32..CLUSTER].copy_from_slice(&folder[..32]);
+    cluster(5)[..64].copy_from_slice(&folder[32..]);
+    cluster(6)[..CLUSTER].fill(1);
+    let more = if linear { 7 } else { 9 };
+    if !linear {
+        set_fat(6, more);
+        set_fat(more, u32::MAX);
+    }
+    let file = ex_entry("menu.BiN", false, 10, menu.len() as u32, linear);
+    cluster(more)[..480].fill(1);
+    cluster(more)[480..576].copy_from_slice(&file);
+    for (i, chunk) in menu.chunks(CLUSTER).enumerate() {
+        let c = 10 + i as u32 * if linear { 1 } else { 2 };
+        cluster(c)[..chunk.len()].copy_from_slice(chunk);
+        if !linear {
+            set_fat(
+                c,
+                if (i + 1) * CLUSTER < menu.len() {
+                    c + 2
+                } else {
+                    u32::MAX
+                },
+            );
+        }
+    }
+}
+
+fn check_exfat(menu: &[u8]) {
+    for base in [0, PARTITION] {
+        for linear in [true, false] {
+            ex_card(base, menu, linear);
+            assert!(run().is_none() && loaded(menu));
+        }
+    }
+    disk()[BOOT.read() + 512] ^= 1;
+    assert!(same(run(), "SD UNSUPPORTED"));
+    ex_card(0, menu, true);
+    cluster(7)[482] ^= 1;
+    assert!(same(run(), NO_MENU));
+    ex_card(0, menu, true);
+    cluster(7)[480..576].copy_from_slice(&ex_entry("menu.bin", false, 10, STAGE2_MAX + 1, true));
+    assert!(same(run(), "BAD MENU.BIN"));
+    ex_card(0, menu, false);
+    set_fat(10, u32::MAX);
+    assert!(same(run(), "BAD MENU.BIN"));
+    ex_card(0, menu, true);
+    cluster(10)[3] ^= 1;
+    assert!(same(run(), "BAD MENU.BIN"));
+    println!("PASS: exFAT lookup, fragmented and contiguous loads, checksums and size limits");
 }

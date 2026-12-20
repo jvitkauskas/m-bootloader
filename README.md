@@ -47,15 +47,15 @@ Baud Girl run with it.
   There's no wipe item: firmwares keep their settings in different places, so
   erasing the areas a firmware declares could make things worse. Use the
   firmware's own reset, or restore a backup.
-- **SD card.** With a card mod and a FAT32 card fitted, the menu gets an
+- **SD card.** With a card mod and a FAT32 or exFAT card, the menu gets an
   **SD card** item at the top. On the FM-1, that's an
   [m-card](https://github.com/jvitkauskas/m-card) board. On the SMK-37, it's
   wired by hand. It loads and runs `/MBOOT/MENU.BIN` from the card, which can
   be any program built for it ([docs/SPEC.md](docs/SPEC.md) §11.5 has that and
-  the pins). The card is only touched
-  when the menu is open. It's been tested on an FM-1 and on a hand-wired
-  SMK-37 Pro, where an image ran from the card, returned to the menu and ran
-  again.
+  the pins). Programs that read the card after startup need their own support
+  for its filesystem. FAT32 was tested on an FM-1 and a hand-wired SMK-37 Pro,
+  where an image ran from the card, returned to the menu and ran again.
+  The read-only exFAT support has been tested in simulation only.
 - **Checked start.** Every firmware file's checksum is verified before the
   firmware starts. A damaged firmware, from an interrupted install for
   example, opens the recovery menu instead of being started. The stock

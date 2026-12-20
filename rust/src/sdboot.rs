@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! SD mod, stage 1: load /MBOOT/MENU.BIN from a FAT32 card into RAM and call it.
+//! SD mod, stage 1: load /MBOOT/MENU.BIN from a FAT32 or exFAT card into RAM and call it.
 //!
 //! The card shares the panel's SPI1, with DO on the panel's D/C and CS = NOT the panel's CS (an inverter), so the card
 //! is selected while that's high. FM-1: CLK PC9, DI PC10, DO PC8, CS = NOT PC7. SMK-37: CLK PB6, DI PB7, DO PB5,
@@ -31,6 +31,8 @@ struct Card {
     block: Block,
     /// High capacity: addressed by sector.
     hc: bool,
+    exfat: bool,
+    clusters: u32,
     fat_lba: u32,
     data_lba: u32,
     /// Sectors in a cluster.
@@ -40,6 +42,8 @@ struct Card {
 static CARD: Global<Card> = Global::new(Card {
     block: [0; 512],
     hc: false,
+    exfat: false,
+    clusters: 0,
     fat_lba: 0,
     data_lba: 0,
     spc: 0,
@@ -105,8 +109,22 @@ fn rd(hc: bool, lba: u32, p: &mut Block) -> bool {
     ok
 }
 
-fn cluster_ok(c: u32) -> bool {
-    (2..0x0fff_fff8).contains(&c)
+#[derive(Copy, Clone)]
+struct Stream {
+    cluster: u32,
+    size: u32,
+    contiguous: bool,
+}
+
+fn exfat(b: &Block) -> bool {
+    b[3..11] == *b"EXFAT   "
+}
+
+fn checksum(mut sum: u16, bytes: &[u8]) -> u16 {
+    for &byte in bytes {
+        sum = sum.rotate_right(1).wrapping_add(byte as u16);
+    }
+    sum
 }
 
 impl Card {
@@ -157,44 +175,114 @@ impl Card {
         )
     }
 
-    fn next(&mut self, c: u32) -> u32 {
+    fn cluster_ok(&self, c: u32) -> bool {
+        c.wrapping_sub(2) < self.clusters
+    }
+
+    fn next(&mut self, c: u32, contiguous: bool) -> u32 {
+        if contiguous {
+            return c + 1;
+        }
         if !rd(self.hc, self.fat_lba + c / 128, &mut self.block) {
             return 0;
         }
         let at = (c % 128 * 4) as usize;
-        u32::from_le_bytes(self.block[at..at + 4].try_into().unwrap()) & 0x0fff_ffff
+        let value = le32(&self.block, at);
+        if self.exfat {
+            value
+        } else {
+            value & 0x0fff_ffff
+        }
     }
 
-    /// Finds an 8.3 name in a directory; `kind` is the entry's folder and volume-label bits. The entry's first cluster
-    /// and size go to `found`.
-    fn find(
-        &mut self,
-        mut c: u32,
-        name: &[u8; 11],
-        kind: u8,
-        found: &mut (u32, u32),
-    ) -> Option<Text> {
-        while cluster_ok(c) {
+    fn find(&mut self, file: bool, found: &mut Stream) -> Option<Text> {
+        let Stream {
+            mut cluster,
+            size,
+            contiguous,
+        } = *found;
+        let name = if file { b"MENU    BIN" } else { b"MBOOT      " };
+        let kind = if file { 0 } else { 0x10 };
+        let long: &[u8] = if file { b"MENU.BIN" } else { b"MBOOT" };
+        // exFAT directory entry sets can cross both sector and cluster boundaries.
+        let (mut state, mut expected, mut sum) = (0, 0, 0);
+        let mut left = size / 512;
+        while self.cluster_ok(cluster) {
             for s in 0..self.spc {
-                if !self.read_cluster_sector(c, s) {
-                    return Some(READ_ERROR);
-                }
-                for entry in self.block.as_chunks::<32>().0 {
-                    if entry[0] == 0 {
+                if self.exfat {
+                    if left == 0 {
                         return Some(NO_MENU);
                     }
-                    if entry[..11] == *name && entry[11] & 0x18 == kind {
-                        *found = (
-                            le16(entry, 26) as u32 | (le16(entry, 20) as u32) << 16,
-                            le32(entry, 28),
-                        );
-                        return None;
+                    left -= 1;
+                }
+                if !self.read_cluster_sector(cluster, s) {
+                    return Some(READ_ERROR);
+                }
+                for e in self.block.as_chunks::<32>().0 {
+                    if e[0] == 0 {
+                        return Some(NO_MENU);
+                    }
+                    if !self.exfat {
+                        if e[..11] == *name && e[11] & 0x18 == kind {
+                            found.cluster = le16(e, 26) as u32 | (le16(e, 20) as u32) << 16;
+                            found.size = le32(e, 28);
+                            return None;
+                        }
+                    } else if e[0] == 0x85 && e[1] == 2 && e[4] & 0x10 == kind {
+                        expected = le16(e, 2);
+                        sum = checksum(checksum(0, &e[..2]), &e[4..]);
+                        state = 1;
+                    } else if state == 1
+                        && e[0] == 0xc0
+                        && e[3] as usize == long.len()
+                        && e[1] & 1 != 0
+                        && le32(e, 28) == 0
+                        && le32(e, 12) == 0
+                        && le32(e, 8) == le32(e, 24)
+                    {
+                        found.cluster = le32(e, 20);
+                        found.size = le32(e, 24);
+                        found.contiguous = e[1] & 2 != 0;
+                        sum = checksum(sum, e);
+                        state = 2;
+                    } else {
+                        if state == 2
+                            && e[0] == 0xc1
+                            && checksum(sum, e) == expected
+                            && long.iter().enumerate().all(|(i, &b)| {
+                                le16(e, 2 + i * 2) == b as u16
+                                    || (b != b'.' && le16(e, 2 + i * 2) == (b + 32) as u16)
+                            })
+                        {
+                            return None;
+                        }
+                        state = 0;
                     }
                 }
             }
-            c = self.next(c);
+            cluster = self.next(cluster, contiguous);
         }
         Some(NO_MENU)
+    }
+
+    // Check the main boot region. Sector 0 is already in the buffer.
+    fn boot_checksum_ok(&mut self, base: u32) -> bool {
+        let mut sum = 0u32;
+        for sector in 0..11 {
+            for (i, &b) in self.block.iter().enumerate() {
+                if sector != 0 || !matches!(i, 106 | 107 | 112) {
+                    sum = sum.rotate_right(1).wrapping_add(b as u32);
+                }
+            }
+            if !rd(self.hc, base + sector + 1, &mut self.block) {
+                return false;
+            }
+        }
+        self.block
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|word| u32::from_le_bytes(*word) == sum)
     }
 
     fn load(&mut self) -> Option<Text> {
@@ -202,27 +290,70 @@ impl Card {
         if !rd(self.hc, 0, &mut self.block) || le16(&self.block, 510) != 0xaa55 {
             return Some(text!("NO SD CARD"));
         }
-        if le16(&self.block, 11) != 512 {
+        if le16(&self.block, 11) != 512 && !exfat(&self.block) {
             base = le32(&self.block, 454);
             if !rd(self.hc, base, &mut self.block) {
                 return Some(READ_ERROR);
             }
         }
         let b = &self.block;
-        if le16(b, 11) != 512 || le16(b, 17) != 0 || b[13] == 0 {
-            return Some(text!("SD NOT FAT32"));
+        const INVALID: Text = text!("SD UNSUPPORTED");
+        self.exfat = exfat(b);
+        let root;
+        if self.exfat {
+            let fat = le32(b, 80);
+            let length = le32(b, 84);
+            let heap = le32(b, 88);
+            let sectors = le32(b, 72);
+            self.clusters = le32(b, 92);
+            if b[108] != 9
+                || b[109] > 16
+                || b[110] != 1
+                || le16(b, 510) != 0xaa55
+                || le32(b, 76) != 0
+                || sectors > u32::MAX - base
+                || fat < 24
+                || fat >= heap
+                || heap >= sectors
+                || length > heap - fat
+                || length <= (self.clusters.wrapping_add(1) / 128)
+                || self.clusters > (sectors - heap) >> b[109]
+            {
+                return Some(INVALID);
+            }
+            self.spc = 1 << b[109];
+            self.fat_lba = base + fat;
+            self.data_lba = base + heap;
+            root = le32(b, 96);
+            if !self.boot_checksum_ok(base) {
+                return Some(INVALID);
+            }
+        } else {
+            if le16(b, 11) != 512 || le16(b, 17) != 0 || b[13] == 0 {
+                return Some(INVALID);
+            }
+            self.spc = b[13] as u32;
+            self.fat_lba = base + le16(b, 14) as u32;
+            self.data_lba = self.fat_lba + (b[16] as u32) * le32(b, 36);
+            self.clusters = 0x0fff_fff8 - 2;
+            root = le32(b, 44);
         }
-        self.spc = b[13] as u32;
-        self.fat_lba = base + le16(b, 14) as u32;
-        self.data_lba = self.fat_lba + (b[16] as u32) * le32(b, 36);
-        let mut found = (0, 0);
+        let mut found = Stream {
+            cluster: root,
+            size: 256 << 20,
+            contiguous: false,
+        };
         let error = self
-            .find(le32(b, 44), b"MBOOT      ", 0x10, &mut found)
-            .or_else(|| self.find(found.0, b"MENU    BIN", 0, &mut found));
+            .find(false, &mut found)
+            .or_else(|| self.find(true, &mut found));
         if error.is_some() {
             return error;
         }
-        let (mut c, size) = found;
+        let Stream {
+            cluster: mut c,
+            size,
+            contiguous,
+        } = found;
         if !(16..=STAGE2_MAX).contains(&size) {
             return Some(BAD_MENU);
         }
@@ -235,7 +366,7 @@ impl Card {
         };
         let mut blocks = image.as_chunks_mut::<512>().0.iter_mut();
         'file: loop {
-            if !cluster_ok(c) {
+            if !self.cluster_ok(c) {
                 return Some(BAD_MENU);
             }
             for s in 0..self.spc {
@@ -249,7 +380,7 @@ impl Card {
             if blocks.len() == 0 {
                 break;
             }
-            c = self.next(c);
+            c = self.next(c, contiguous);
         }
         let (body, trailer) = image[..size as usize].split_at(size as usize - 8);
         let trailer: &[u8; 8] = trailer.try_into().unwrap();
