@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Check the M-UPGRADE packages and the installer's code against the Python tools,
 and (when present) our package conventions against M-VAVE's packages."""
+from functools import partial
 import os
 from pathlib import Path
 import random
@@ -213,18 +214,21 @@ for variant, (path, identity) in BUILT.items():
     if not PACKAGES:
         continue
     built = Path(path).read_bytes()
-    assert built == package(variant, containers[board], installers[board], staged=self_extracting[board])
+    # Use the same staged image for all package checks. The raw installer can exceed
+    # the storage limit, masking failures in the board and version checks below.
+    staged_package = partial(package, variant, staged=self_extracting[board])
+    assert built == staged_package(containers[board], installers[board])
     assert installed(built) == (identity, self_extracting[board]) and len(built) < 0x6000
     found, prefix, image = unweave(built)
     assert prefix == VARIANTS[variant][2] and weave(found, prefix, image) == built
     listed = members(image)
     assert list(listed) == ['ota.bin'] and listed['ota.bin'][0] == OTA_TYPE
     assert host('decode', *stage_for_decode(listed['ota.bin'][1])) == self_extracting[board]
-    assert unweave(package(variant, containers[board], installers[board], '042'))[0] == identity[:-3] + '042'
-    refuses(package, variant, containers[other], installers[board])
-    refuses(package, variant, containers[board], installers[other])
+    assert unweave(staged_package(containers[board], installers[board], '042'))[0] == identity[:-3] + '042'
+    refuses(staged_package, containers[other], installers[board])
+    refuses(staged_package, containers[board], installers[other])
     for version in ('99', '0999', '09a', ''):
-        refuses(package, variant, containers[board], installers[board], version)
+        refuses(staged_package, containers[board], installers[board], version)
     for at in (0, 2, HEAD + 4, HEAD + 12, FIRST + 40, FIRST + 100):
         bad = bytearray(image)
         bad[at] ^= 1
