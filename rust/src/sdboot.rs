@@ -26,7 +26,6 @@ const READ_ERROR: Text = text!("SD READ ERROR");
 const BAD_MENU: Text = text!("BAD MENU.BIN");
 type Block = [u8; 512];
 
-#[repr(align(4))]
 struct Card {
     /// High capacity: addressed by sector.
     hc: bool,

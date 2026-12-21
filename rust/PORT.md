@@ -88,8 +88,9 @@ With the new compilers above, the default `RUST_OPT=z` build tunes the two boot 
 | RAM for code and data | 2,880 | 3,136 | 2,152 | 2,400 |
 | M-UPGRADE installer stream | 2,231 | 2,433 | 1,665 | 1,826 |
 
-Stage 0 stays uncompressed. Rust MIR inlining and disabling LLVM's machine sinking pass together cut it from
-2,720 to 2,624 bytes on both boards. MIR inlining also increases the size of stage 1, so only stage 0 uses it.
+Stage 0 stays uncompressed. Before the board-specific changes below, Rust MIR inlining and disabling LLVM's
+machine sinking pass together cut stage 0 from 2,720 to 2,624 bytes on both boards. MIR inlining also
+increases the size of stage 1, so only stage 0 uses it.
 
 Stage 1 uses different global merging, block placement and load optimisations (see `STAGE1_LINK_FLAGS` in the
 Makefile). With both stages tuned, packed stage 1 shrank by 110 bytes on FM-1 and 88 on SMK-37. Measure the
@@ -110,11 +111,16 @@ These are **free bytes** before and after the source changes, with the same comp
 
 Both stages already know the board at compile time. Specialising the key and LED driver, simplifying the shift
 loop and reducing the division routine brought stage 0 down to 2,172 bytes on FM-1 and 2,196 on SMK-37.
-The panel and key tests now build once per board.
+With this code, the two stage 0 flags save 32 bytes on FM-1 and 28 on SMK-37. The panel and key tests now
+build once per board.
 
 Stage 1 lends the SD reader 512 bytes of the menu's 4 KiB work area. In MIDI mode a raw flash read can use
 that same work area to encode the reply. The other replies fit in an 84-byte transmit buffer. The receiver
 keeps its own buffer because sending can poll USB and receive another message.
+
+Compared with the same build using the original 512-byte SD buffer and 640-byte MIDI transmit buffer,
+sharing frees 1,032 bytes of linked RAM on each board. It adds 34 bytes to the boot payload on FM-1 and
+43 on SMK-37.
 
 ### Release 3.0
 

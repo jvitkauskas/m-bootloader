@@ -84,6 +84,7 @@ pub extern "C" fn mu_rx(b: u8) {
 
 /// Sends cmd with its body, 8-to-7 packed.
 fn send_message<H: Host>(cmd: u8, body: &[u8]) {
+    debug_assert!(body.len() <= INFO_SIZE);
     // Safety: only used here. H::send may poll the receiver but cannot start another send.
     encode::<H>(cmd, body, unsafe { WIRE.get() });
 }
