@@ -821,6 +821,26 @@ fn verify_bytes(f: &impl Flash, mut address: u32, expected: &[u8]) -> bool {
 const TRIM_AT: u32 = 0xc1000;
 const TRIM_SIZE: usize = 0x22c;
 const TRIM_NAME: usize = 0x224;
+const TRIM_HEAD: [u8; 14] = [
+    b'T',
+    b'R',
+    b'I',
+    b'M',
+    b'C',
+    b'O',
+    b'P',
+    b'Y',
+    TRIM_AT as u8,
+    (TRIM_AT >> 8) as u8,
+    (TRIM_AT >> 16) as u8,
+    (TRIM_AT >> 24) as u8,
+    TRIM_SIZE as u8,
+    (TRIM_SIZE >> 8) as u8,
+];
+
+fn write_and_verify(nor: &impl Nor, address: u32, data: &[u8]) -> bool {
+    program_pages(nor, address, data) && verify_bytes(nor, address, data)
+}
 
 /// The SMK-37's calibration guard (§9.3): keeps a copy of the calibration at the top of the flash, and puts it back.
 pub fn guard(nor: &impl Nor, smk: bool, work: &mut Work) -> Guard {
@@ -843,19 +863,14 @@ pub fn guard(nor: &impl Nor, smk: bool, work: &mut Work) -> Guard {
     let source_valid = source[TRIM_NAME..] == *b"trimdat\0";
     let (head, saved) = slot.split_at_mut(16);
     let head: &mut [u8; 16] = head.try_into().unwrap();
-    let valid = head[..8] == *b"TRIMCOPY"
-        && le32(head, 8) == TRIM_AT
-        && le16(head, 12) == TRIM_SIZE as u16
+    let valid = head[..14] == TRIM_HEAD
         && le16(head, 14) == crc16(0, saved)
         && saved[TRIM_NAME..] == *b"trimdat\0";
     if valid {
         if source_valid {
             return Guard::Unchanged;
         }
-        if !nor.erase(TRIM_AT, 4096)
-            || !program_pages(nor, TRIM_AT, saved)
-            || !verify_bytes(f, TRIM_AT, saved)
-        {
+        if !nor.erase(TRIM_AT, 4096) || !write_and_verify(nor, TRIM_AT, saved) {
             return Guard::Error;
         }
         return Guard::Restored;
@@ -864,15 +879,9 @@ pub fn guard(nor: &impl Nor, smk: bool, work: &mut Work) -> Guard {
     if !blank || !source_valid {
         return Guard::Unchanged;
     }
-    *head.first_chunk_mut().unwrap() = *b"TRIMCOPY";
-    put_le32(head, 8, TRIM_AT);
-    put_le16(head, 12, TRIM_SIZE as u16);
+    head[..14].copy_from_slice(&TRIM_HEAD);
     put_le16(head, 14, crc16(0, source));
-    if !program_pages(nor, base + 16, source)
-        || !verify_bytes(f, base + 16, source)
-        || !program_pages(nor, base, head)
-        || !verify_bytes(f, base, head)
-    {
+    if !write_and_verify(nor, base + 16, source) || !write_and_verify(nor, base, head) {
         return Guard::Error;
     }
     Guard::BackedUp

@@ -219,7 +219,7 @@ fn keys(s: bool) {
     }
     model().registers[gpio(0, 0) / 4] = original[0][0];
     model().registers[0x16a0c / 4] = phy;
-    board_init(s);
+    board_init();
     assert!(model().word_count == 1);
     assert!(model().registers[0x16a0c / 4] == phy);
     if !s {
@@ -245,6 +245,10 @@ fn keys(s: bool) {
             assert!(model().words[i] == if i & 1 != 0 { 0xfeef_ffff } else { 0xfeff_ffff });
             // Shifted low byte still retains all three analog-mux bits.
             assert!(model().words[i] >> 24 & 0x38 == 0x38);
+        }
+    } else {
+        for i in 6..12 {
+            assert_eq!(model().words[i], FM_STREAM[i % 3]);
         }
     }
     board_restore();
@@ -301,10 +305,8 @@ fn panel(s: bool) {
 
 #[test]
 fn panel_board() {
-    keys(false);
-    keys(true);
-    panel(false);
-    panel(true);
+    keys(cfg!(smk));
+    panel(cfg!(smk));
     println!(
         "board/panel: shift order, key columns, GPIO/PHY restoration, bounded display and zero-area paths passed"
     );

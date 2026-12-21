@@ -451,11 +451,8 @@ impl Usb {
                 }
                 let (now, rest) = data.split_at(count);
                 *event = [0; 4];
-                event[0] = if count == 3 && rest.is_empty() {
-                    7
-                } else {
-                    4 + (count as u8 % 3)
-                };
+                // CIN 4 continues a SysEx. CIN 5, 6 and 7 end it with one, two or three bytes.
+                event[0] = if rest.is_empty() { 4 + count as u8 } else { 4 };
                 event[1..1 + count].copy_from_slice(now);
                 data = rest;
                 n += 4;

@@ -398,7 +398,7 @@ pub(crate) mod midi {
         heading();
         screen();
         board_restore();
-        board_init(SMK);
+        board_init();
         usb_midi_start();
     }
 
@@ -421,7 +421,7 @@ pub(crate) mod midi {
         }
         // The menu's LEDs drive the SMK-37's high-speed PHY: give it back first.
         board_restore();
-        board_init(SMK);
+        board_init();
         usb_midi_start();
         let r = loop {
             let r = run(work, &mut written);
@@ -530,7 +530,7 @@ const MIDI_MODE: u8 = 5;
 /// Whether to start the app without checking it.
 #[inline(never)]
 fn menu(work: &mut Work, retained: &mut Retained) -> bool {
-    board_init(SMK);
+    board_init();
     if !screen() {
         rom_download();
     }
@@ -550,26 +550,27 @@ fn menu(work: &mut Work, retained: &mut Retained) -> bool {
     let mut first_draw = true;
     loop {
         let state = app().state;
-        let mut actions = [(NONE, 0); 5];
+        // Keep only the action IDs on the stack. Resolve a label when drawing its row.
+        let mut actions = [0; 5];
         let mut count = 0;
-        let mut add = |name, action| {
-            actions[count] = (name, action);
+        let mut add = |action| {
+            actions[count] = action;
             count += 1;
         };
         if card {
-            add(text!("SD CARD"), SD_CARD);
+            add(SD_CARD);
         }
         if state == AppState::Ok {
-            add(text!("BOOT APP"), BOOT_APP);
+            add(BOOT_APP);
         }
-        add(text!("DOWNLOAD MODE"), DOWNLOAD);
+        add(DOWNLOAD);
         #[cfg(any(not(boot_sim), midi_mode))]
-        add(text!("MIDI MODE"), MIDI_MODE);
+        add(MIDI_MODE);
         if EFFECTIVE_WIDTH.read() == WIDTH
             && app().base != 0
             && matches!(state, AppState::BadCrc | AppState::Incomplete)
         {
-            add(text!("BOOT ANYWAY"), BOOT_ANYWAY);
+            add(BOOT_ANYWAY);
         }
         if selection >= count {
             selection = 0;
@@ -606,7 +607,7 @@ fn menu(work: &mut Work, retained: &mut Retained) -> bool {
         line.push(b'K');
         line.show(6, WHITE);
         display::text(7, GREY, text!("--------------------"));
-        for (i, &(name, _)) in actions.iter().enumerate() {
+        for (i, &action) in actions.iter().enumerate() {
             line = Line::new(NONE);
             if i < count {
                 line.append(if i == selection {
@@ -614,7 +615,15 @@ fn menu(work: &mut Work, retained: &mut Retained) -> bool {
                 } else {
                     text!("  ")
                 });
-                line.append(name);
+                line.append(match action {
+                    BOOT_APP => text!("BOOT APP"),
+                    DOWNLOAD => text!("DOWNLOAD MODE"),
+                    BOOT_ANYWAY => text!("BOOT ANYWAY"),
+                    SD_CARD => text!("SD CARD"),
+                    #[cfg(any(not(boot_sim), midi_mode))]
+                    MIDI_MODE => text!("MIDI MODE"),
+                    _ => NONE,
+                });
             }
             line.show(8 + i as u32, if i == selection { YELLOW } else { WHITE });
         }
@@ -651,7 +660,7 @@ fn menu(work: &mut Work, retained: &mut Retained) -> bool {
         // With no card there's no such item. Nobody is there to leave the menu, so download mode:
         #[cfg(test_requests)]
         if asked::REQUEST.read() != 0 {
-            for (i, &(_, action)) in actions[..count].iter().enumerate() {
+            for (i, &action) in actions[..count].iter().enumerate() {
                 if action == asked::REQUEST.read() {
                     selection = i;
                     edge = KEY_SELECT;
@@ -688,7 +697,7 @@ fn menu(work: &mut Work, retained: &mut Retained) -> bool {
         if edge & KEY_SELECT == 0 {
             continue;
         }
-        let action = actions[selection].1;
+        let action = actions[selection];
         if action == DOWNLOAD {
             download_screen();
         }
@@ -705,7 +714,7 @@ fn menu(work: &mut Work, retained: &mut Retained) -> bool {
                 board_restore();
             }
             // Stage 2 (/MBOOT/MENU.BIN) does what it likes, and resets or returns here.
-            REASON.set(sd_stage2(60));
+            REASON.set(sd_stage2(60, work.first_chunk_mut().unwrap()));
             // And after this run, for the same reason.
             #[cfg(test_requests)]
             if asked::SD_RUN.read() {
@@ -714,7 +723,7 @@ fn menu(work: &mut Work, retained: &mut Retained) -> bool {
             // stage 2 reprograms the flash interface
             flash_init(EFFECTIVE_WIDTH.read(), BAUD);
             if SMK {
-                board_init(SMK);
+                board_init();
             }
             // The image can leave the panel in any state, and setting it up again clears it.
             SCREEN_READY.set(display::init(BOARD));
@@ -891,7 +900,7 @@ pub unsafe extern "C" fn boot_main(_device: *const u32) {
             let choice = contract::update_choice(retained.bytes::<8, _>(), MOUNTED.read());
             let mut found = choice == 1;
             if found {
-                *request() = *retained.bytes::<8, _>();
+                request().copy_from_slice(retained.bytes::<8, 80>());
             } else if choice == 2 {
                 found = formats::request_scan(&Chip, header().alignment, request(), None);
             }
@@ -914,7 +923,9 @@ pub unsafe extern "C" fn boot_main(_device: *const u32) {
         let ok = hal_xip(app().base, UNIT_KEY.read(), EFFECTIVE_WIDTH.read(), BAUD);
         if ok && ((bypass && EFFECTIVE_WIDTH.read() == WIDTH) || xip_crc()) {
             // What the app is handed: §6.5.
-            *retained.bytes::<0xa0, _>() = header().bytes;
+            retained
+                .bytes::<0xa0, 32>()
+                .copy_from_slice(&header().bytes);
             contract::app(
                 retained.bytes::<{ APP_CONTEXT - RETAINED }, _>(),
                 app().base,

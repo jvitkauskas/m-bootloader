@@ -190,8 +190,8 @@ packages for Linux arm64 and macOS, with their checksums in `SHA256SUMS`. `make 
 LLVM, as the linker generates the code from the compiler's bitcode. The build compiles Rust's `core` library itself,
 with cargo, from the sources in the compiler's package.
 
-The Rust is built at `opt-level=z` with an inlining option that these toolchain releases have
-([rust/PORT.md](rust/PORT.md)). `make RUST_OPT=s` builds it without the option, about 1% bigger.
+The default `opt-level=z` build tunes inlining and optimises each boot stage separately
+([rust/PORT.md](rust/PORT.md)). `make RUST_OPT=s` skips those tuning flags.
 
 | Output | What |
 |---|---|

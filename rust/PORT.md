@@ -97,6 +97,25 @@ complete payload when changing either stage. Stage 0's size sets the link addres
 code can compress worse. For example, machine outlining with one extra pass on both links shrank the unpacked
 second stage by 124 and 132 bytes but grew the boot payload by 322 and 368 bytes respectively.
 
+### Board-specific code and shared buffers
+
+These are **free bytes** before and after the source changes, with the same compiler flags, boot version
+`3.1-3bb2f0b` and Upkr `a9e56d9`.
+
+| Space | FM-1 before | FM-1 after | SMK-37 before | SMK-37 after |
+|---|---:|---:|---:|---:|
+| Boot payload | 2,339 | 2,939 | 1,848 | 2,452 |
+| RAM for code and data | 3,136 | 4,816 | 2,400 | 4,112 |
+| M-UPGRADE installer stream | 2,433 | 2,892 | 1,826 | 2,274 |
+
+Both stages already know the board at compile time. Specialising the key and LED driver, simplifying the shift
+loop and reducing the division routine brought stage 0 down to 2,172 bytes on FM-1 and 2,196 on SMK-37.
+The panel and key tests now build once per board.
+
+Stage 1 lends the SD reader 512 bytes of the menu's 4 KiB work area. In MIDI mode a raw flash read can use
+that same work area to encode the reply. The other replies fit in an 84-byte transmit buffer. The receiver
+keeps its own buffer because sending can poll USB and receive another message.
+
 ### Release 3.0
 
 Bytes, as released in 3.0. The package is the M-UPGRADE stream of
