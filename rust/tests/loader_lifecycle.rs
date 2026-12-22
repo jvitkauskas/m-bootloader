@@ -61,7 +61,7 @@ pub fn sd_probe(_lsb_mhz: u32) -> bool {
     unreachable!()
 }
 
-pub fn sd_stage2(_lsb_mhz: u32) -> Option<crate::hw::Text> {
+pub fn sd_stage2(_lsb_mhz: u32, _block: &mut [u8; 512]) -> Option<crate::hw::Text> {
     unreachable!()
 }
 

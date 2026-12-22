@@ -297,7 +297,7 @@ fn t_midi_release_boundary() {
     t_midi_prep(4);
     hal_early();
     check!(apply_config());
-    board_init(SMK);
+    board_init();
     ALONE.set(true);
     for released_scans in [49, 50] {
         STUCK.set(KEY_NEXT);

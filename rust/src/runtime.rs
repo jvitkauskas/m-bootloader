@@ -41,9 +41,9 @@ mod first {
             return 0;
         }
         for i in (0..32).rev() {
-            let top = r >> 31;
+            // Before the shift, r is at most the prefix already read (at most 31 bits).
             r = r << 1 | a >> i & 1;
-            if top != 0 || r >= b {
+            if r >= b {
                 r = r.wrapping_sub(b);
                 q |= 1 << i;
             }

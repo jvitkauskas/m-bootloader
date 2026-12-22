@@ -49,7 +49,11 @@ static FRAME_READY: Global<bool> = Global::new(false);
 static ERASING: Global<bool> = Global::new(false);
 static DOWNLOAD_ASKED: Global<bool> = Global::new(false);
 static DECODED: Global<Decoded> = Global::new([0; PACKET_MAX + 16]);
-static WIRE: Global<[u8; FRAME_MAX]> = Global::new([0; FRAME_MAX]);
+// The info reply is the largest short message. Add seven bytes of overhead before packing, then F0 and F7.
+// The longer flash read reply has the sector buffer to itself.
+const INFO_SIZE: usize = 64;
+const SHORT: usize = ((INFO_SIZE + 7) * 8).div_ceil(7) + 2;
+static WIRE: Global<[u8; SHORT]> = Global::new([0; SHORT]);
 static SECTOR_CRC: Global<Crcs> = Global::new([0; MAX_SECTORS]);
 /// How many messages have come from a host.
 #[unsafe(no_mangle)]
@@ -80,10 +84,14 @@ pub extern "C" fn mu_rx(b: u8) {
 
 /// Sends cmd with its body, 8-to-7 packed.
 fn send_message<H: Host>(cmd: u8, body: &[u8]) {
+    debug_assert!(body.len() <= INFO_SIZE);
+    // Safety: only used here. H::send may poll the receiver but cannot start another send.
+    encode::<H>(cmd, body, unsafe { WIRE.get() });
+}
+
+fn encode<H: Host>(cmd: u8, body: &[u8], wire: &mut [u8]) {
     let size = body.len();
     let head = [0, 0x59, cmd, size as u8, (size >> 8) as u8, 0];
-    // Safety: used only here, and mu_send() doesn't come back in.
-    let wire = unsafe { WIRE.get() };
     let (mut sum, mut bits, mut n, mut at, mut accumulator) = (0u8, 0, 1, 0, 0u32);
     let total = size + 7;
     wire[0] = 0xf0;
@@ -110,10 +118,18 @@ fn send_message<H: Host>(cmd: u8, body: &[u8]) {
     H::send(&wire[..=n]);
 }
 
-fn send_identity<H: Host>() {
+const ID_REPLY: [u8; 27] = {
     let mut id = [0; 27];
-    id[..IDENTITY.len()].copy_from_slice(IDENTITY);
-    send_message::<H>(0x11, &id);
+    let mut i = 0;
+    while i < IDENTITY.len() {
+        id[i] = IDENTITY[i];
+        i += 1;
+    }
+    id
+};
+
+fn send_identity<H: Host>() {
+    send_message::<H>(0x11, &ID_REPLY);
 }
 
 fn send_refusal<H: Host>() {
@@ -323,7 +339,6 @@ fn write_sector<H: Host>(
     sector: &mut Sector,
     decoded: &mut Decoded,
     crcs: &Crcs,
-    written: &mut bool,
 ) -> Outcome {
     if !ask_parts::<H>(offset + at, sector, decoded) {
         return Outcome::Lost;
@@ -334,7 +349,6 @@ fn write_sector<H: Host>(
     if same::<H>(at, sector, decoded) {
         return Outcome::Done;
     }
-    *written = true;
     if !H::erase(at) {
         return Outcome::FlashError;
     }
@@ -383,7 +397,7 @@ fn install<H: Host>(
     let mut at = FIRST + SECTOR as u32;
     while at < package.size {
         if !KEEP.contains(&at) {
-            r = write_sector::<H>(package.offset, at, sector, decoded, crcs, written);
+            r = write_sector::<H>(package.offset, at, sector, decoded, crcs);
             if r != Outcome::Done {
                 return r;
             }
@@ -391,7 +405,7 @@ fn install<H: Host>(
         }
         at += SECTOR as u32;
     }
-    r = write_sector::<H>(package.offset, FIRST, sector, decoded, crcs, written);
+    r = write_sector::<H>(package.offset, FIRST, sector, decoded, crcs);
     if r != Outcome::Done {
         return r;
     }
@@ -404,7 +418,7 @@ fn install<H: Host>(
 /// What's answering: a bootloader or a RAM stage, not a firmware or its update loader.
 fn send_info<H: Host>(key: u16) {
     let unit = H::unit_info();
-    let mut info = [0; 64];
+    let mut info = [0; INFO_SIZE];
     *info.first_chunk_mut().unwrap() = *b"MBOOT\x01";
     info[6] = unit.kind;
     info[7] = RUNS_APPS;
@@ -441,7 +455,7 @@ fn serve_read<H: Host>(cmd: u8, sector: &mut Sector, decoded: &mut Decoded, n: u
         if !H::read(address, &mut decoded[8..end]) {
             return send_refusal::<H>();
         }
-        return send_message::<H>(cmd, &decoded[..end]);
+        return encode::<H>(cmd, &decoded[..end], sector);
     }
     let (mut crc, mut at) = (u32::MAX, 0);
     while at < count {

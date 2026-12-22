@@ -230,7 +230,7 @@ pub fn sd_probe(_lsb_mhz: u32) -> bool {
     t().sd_card
 }
 
-pub fn sd_stage2(_lsb_mhz: u32) -> Option<Text> {
+pub fn sd_stage2(_lsb_mhz: u32, _block: &mut [u8; 512]) -> Option<Text> {
     t().sd_calls += 1;
     if t().sd_leaves_spi_off {
         SPI1_CON.write(0);
@@ -1178,7 +1178,7 @@ pub(super) fn t_fm1_matrix_enable() {
         sim_wr(0x50008, original_dir);
         let all_keys = KEY_PREV | KEY_NEXT | KEY_SELECT | KEY_RECOVERY;
         t_key(all_keys, 0, 1000);
-        board_init(false);
+        board_init();
         check!(sim_rd(0x50000) & bit(2) == 0);
         check!(sim_rd(0x50008) & bit(2) == 0);
         check!(board_keys() == all_keys);

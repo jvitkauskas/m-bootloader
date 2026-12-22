@@ -44,14 +44,14 @@ Every other test is as it was, and links the Rust through `include/*.h`.
 One crate, `rust/src/lib.rs`, compiled once for each image with the `--cfg` names the Makefile gives it (`stage0`,
 `stage1`, `smk`, `ram_stage`, ...). It needs:
 
-- **pi32v2 LLVM `23.1.7-2`** (`TOOLCHAIN=`). 2.4 was built with 23.1.5-5, 3.0 and 3.1 with 23.1.6-2. 3.1's
-  images come out the same, byte for byte, with both.
-- **The pi32v2 Rust compiler `1.100.0-1`** (`PI32V2_RUST=`), a release of
-  [pi32v2-rust](https://github.com/jvitkauskas/pi32v2-rust) built on LLVM 23.1.6-2.
+- **pi32v2 LLVM `23.1.8-4`** (`TOOLCHAIN=`). Release 2.4 used 23.1.5-5. Releases 3.0 and 3.1 used 23.1.6-2.
+  LLVM 23.1.7-2 produced byte-identical images for 3.1 with the same Rust compiler.
+- **The pi32v2 Rust compiler `1.100.1-3`** (`PI32V2_RUST=`), a release of
+  [pi32v2-rust](https://github.com/jvitkauskas/pi32v2-rust) built on LLVM 23.1.8-4.
 - **cargo**, to build `core` from the compiler's sources once (`rust/sysroot`), and any recent rustc for the tests.
 
 ```sh
-make TOOLCHAIN=<pi32v2-llvm 23.1.7-2> PI32V2_RUST=<pi32v2-rust 1.100.0-1> test
+make TOOLCHAIN=<pi32v2-llvm 23.1.8-4> PI32V2_RUST=<pi32v2-rust 1.100.1-3> test
 ```
 
 CI (`.github/workflows/build.yml`) downloads both releases and checks them against their checksums.
@@ -62,7 +62,85 @@ stage 1 calls (`stage0.keep`, read from stage 1's object).
 
 ## Sizes
 
-Bytes, as released in 3.0 (what they are since is under "The tests in Rust"). The package is the M-UPGRADE stream of
+### Toolchain comparison on 3.1
+
+Both builds used `6e6aeaa`, the same version string, `RUST_OPT=z` and Upkr `a9e56d9`. The table shows **free
+bytes** after upgrading from LLVM 23.1.7-2 and pi32v2 Rust 1.100.0-1 to LLVM 23.1.8-3 and pi32v2 Rust 1.100.1-2.
+
+| Space | Limit | FM-1 before | FM-1 after | SMK-37 before | SMK-37 after |
+|---|---:|---:|---:|---:|---:|
+| Boot payload | 16,112 | 1,963 | 2,133 | 1,455 | 1,664 |
+| RAM for code and data | 29,440 | 2,720 | 2,880 | 1,952 | 2,152 |
+| M-UPGRADE installer stream | 20,224 | 1,998 | 2,231 | 1,384 | 1,661 |
+
+Stage 0 shrank by 56 bytes on both boards. Packed stage 1 shrank by 114 bytes on the FM-1 and 153 on the SMK-37.
+The RAM figures use the linker's end address below stage 0's reserved data and stacks. The installer figures use
+the size of `ota.bin` inside the package, which can vary slightly with the embedded commit ID.
+
+### Tuning the two boot stages
+
+With the new compilers above, the default `RUST_OPT=z` build tunes the two boot stages separately. These are
+**free bytes** with and without those flags, holding the boot version at `3.1-e0c440c` and Upkr at `a9e56d9`.
+
+| Space | FM-1 before | FM-1 after | SMK-37 before | SMK-37 after |
+|---|---:|---:|---:|---:|
+| Boot payload | 2,133 | 2,339 | 1,664 | 1,848 |
+| RAM for code and data | 2,880 | 3,136 | 2,152 | 2,400 |
+| M-UPGRADE installer stream | 2,231 | 2,433 | 1,665 | 1,826 |
+
+Stage 0 stays uncompressed. Before the board-specific changes below, Rust MIR inlining and disabling LLVM's
+machine sinking pass together cut stage 0 from 2,720 to 2,624 bytes on both boards. MIR inlining also
+increases the size of stage 1, so only stage 0 uses it.
+
+Stage 1 uses different global merging, block placement and load optimisations (see `STAGE1_LINK_FLAGS` in the
+Makefile). With both stages tuned, packed stage 1 shrank by 110 bytes on FM-1 and 88 on SMK-37. Measure the
+complete payload when changing either stage. Stage 0's size sets the link address of stage 1, and smaller
+code can compress worse. For example, machine outlining with one extra pass on both links shrank the unpacked
+second stage by 124 and 132 bytes but grew the boot payload by 322 and 368 bytes respectively.
+
+### Board-specific code and shared buffers
+
+These are **free bytes** before and after the source changes, with the same compiler flags, boot version
+`3.1-3bb2f0b` and Upkr `a9e56d9`.
+
+| Space | FM-1 before | FM-1 after | SMK-37 before | SMK-37 after |
+|---|---:|---:|---:|---:|
+| Boot payload | 2,339 | 2,939 | 1,848 | 2,452 |
+| RAM for code and data | 3,136 | 4,816 | 2,400 | 4,112 |
+| M-UPGRADE installer stream | 2,433 | 2,892 | 1,826 | 2,274 |
+
+Both stages already know the board at compile time. Specialising the key and LED driver, simplifying the shift
+loop and reducing the division routine brought stage 0 down to 2,172 bytes on FM-1 and 2,196 on SMK-37.
+With this code, the two stage 0 flags save 32 bytes on FM-1 and 28 on SMK-37. The panel and key tests now
+build once per board.
+
+Stage 1 lends the SD reader 512 bytes of the menu's 4 KiB work area. In MIDI mode a raw flash read can use
+that same work area to encode the reply. The other replies fit in an 84-byte transmit buffer. The receiver
+keeps its own buffer because sending can poll USB and receive another message.
+
+Compared with the same build using the original 512-byte SD buffer and 640-byte MIDI transmit buffer,
+sharing frees 1,032 bytes of linked RAM on each board. It adds 34 bytes to the boot payload on FM-1 and
+43 on SMK-37.
+
+### LLVM 23.1.8-4 and pi32v2 Rust 1.100.1-3
+
+These are **free bytes** before and after upgrading from LLVM 23.1.8-3 and pi32v2 Rust 1.100.1-2.
+Both clean builds used `fdfbcaf`, boot version `3.1-fdfbcaf`, the default `RUST_OPT=z` flags and Upkr `a9e56d9`.
+
+| Space | FM-1 before | FM-1 after | SMK-37 before | SMK-37 after |
+|---|---:|---:|---:|---:|
+| Boot payload | 2,939 | 2,928 | 2,452 | 2,445 |
+| RAM for code and data | 4,816 | 4,864 | 4,112 | 4,168 |
+| M-UPGRADE installer stream | 2,896 | 2,877 | 2,274 | 2,277 |
+
+Stage 0 shrank by 8 bytes on each board. Unpacked stage 1 shrank by 36 bytes on FM-1 and 48 on SMK-37,
+but packed stage 1 grew by 19 and 15 bytes respectively. The boot payload therefore grew by 11 bytes on
+FM-1 and 7 on SMK-37. The standalone RAM stage shrank by 16 bytes on both boards and each flash loader
+shrank by 52 bytes.
+
+### Release 3.0
+
+Bytes, as released in 3.0. The package is the M-UPGRADE stream of
 the self-extracting installer. The Rust is the default build, `RUST_OPT=z`.
 
 | | Limit | FM-1, C | FM-1, Rust | SMK-37, C | SMK-37, Rust |
@@ -76,8 +154,8 @@ the self-extracting installer. The Rust is the default build, `RUST_OPT=z`.
 | Flash loader | 32,768 | 6,016 | 5,376 | 6,016 | 5,376 |
 
 The SMK-37 is the tight board. It keeps 1,504 bytes of payload, 1,984 of RAM and 1,428 of package, where the C had
-1,930, 2,336 and 2,083. The C here is `main` built with the 23.1.6-1 toolchain. The Rust is built with the releases
-above. At `RUST_OPT=s` the SMK-37's payload is 14,768, its RAM 27,656 and its package 18,985.
+1,930, 2,336 and 2,083. The C here is `main` built with the 23.1.6-1 toolchain. The Rust build used LLVM 23.1.6-2
+and pi32v2 Rust 1.100.0-1. At `RUST_OPT=s` the SMK-37's payload is 14,768, its RAM 27,656 and its package 18,985.
 
 ### As each module moved (SMK-37)
 
@@ -114,8 +192,8 @@ Each line is a measurement on this code.
 | Returning a 32-byte struct in an `Option` | two `memcpy` calls each time; parsing in place took half of `core.c` from +31% to +24% over C | in place |
 | The flash through a trait, where C's interface was a struct of function pointers and a context | stage 1: 16,636 against 16,728; payload 14,720 against 14,864 | the trait |
 | The unpacker on slices, with every access checked | stage 0: 2,836 against 2,780 | checked |
-| `-Zinline-mir=yes` | +104 on stage 1 | no |
-| `-global-merge-group-by-use=false` (linker) | SMK-37 stage 1 −56, payload −23; FM-1 payload +14; the C build +88 | no |
+| `-Zinline-mir=yes` | +104 on stage 1 in the original port | stage 0 only |
+| `-global-merge-group-by-use=false` (linker) | on LLVM 23.1.8-3, changing this alone for stage 1 saves 77 payload bytes on FM-1 and 47 on SMK-37 | stage 1 only |
 | `--icf=all` (linker) | loader −32, nothing else | no |
 | `-Zmerge-functions=disabled`, `-enable-merge-functions`, `core` at other opt-levels | no change | |
 | `-inline-threshold=N` (linker), 0 to 50 | no value was smaller than the default, for C or for Rust | no |

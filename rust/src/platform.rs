@@ -774,15 +774,10 @@ mod flash {
         SFC_BASE.write(base);
         ENC_KEY.write(key as u32);
         CACHE_CON.clear(bit(8) | bit(9));
-        // The cache's tags (§3.6).
-        for (from, to) in [
-            (0, 0x4000),
-            (0x8000, 0xa000),
-            (0xa000, 0xa200),
-            (0xb000, 0xb200),
-        ] {
-            let mut a = from;
-            while a < to {
+        // The cache's tags (§3.6): [0x8000, 0xA000) and [0xA000, 0xA200) are contiguous.
+        for &(from, to) in &[(0u16, 0x4000u16), (0x8000, 0xa200), (0xb000, 0xb200)] {
+            let mut a = from as u32;
+            while a < to as u32 {
                 CACHE_TAGS.add(a).write(0);
                 a += 4;
             }

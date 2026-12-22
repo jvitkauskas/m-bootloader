@@ -9,7 +9,7 @@ pub const KEY_RECOVERY: u32 = 8;
 // Stage 1 takes these from stage 0. So does a test that stands in for them (`import_board`).
 #[cfg(any(stage1, import_board))]
 unsafe extern "C" {
-    pub safe fn board_init(smk: bool);
+    pub safe fn board_init();
     pub safe fn board_keys() -> u32;
     pub safe fn board_hold(key: u32, ms: u32) -> bool;
     pub safe fn board_wait(ms: u32, leds: bool);
@@ -25,15 +25,17 @@ mod own {
     use crate::hw::{Reg, bit, gpio, sync_cpu};
     use crate::platform::{gpio_input, gpio_level, gpio_output, gpio_read, hal_delay_us};
 
+    // The two stages are built for the same board. Only its wiring needs to fit in stage 0.
+    const SMK: bool = cfg!(smk);
     const PHY: Reg = Reg::at::<0x16a0c>();
-    /// The registers of a port that are saved and put back.
-    const OFFSETS: [u32; 8] = [0, 8, 12, 16, 20, 24, 28, 32];
-    const PORTS: [u32; 2] = [0, 7];
+    /// The registers of a port that are saved and put back: 0, 8, 12, ..., 32.
+    fn saved_offset(i: usize) -> u32 {
+        if i == 0 { 0 } else { (i as u32 + 1) * 4 }
+    }
 
     struct Board {
         saved: [[u32; 8]; 2],
         phy: u32,
-        smk: bool,
         saved_valid: bool,
         phy_active: bool,
         led_phase: u32,
@@ -42,7 +44,6 @@ mod own {
     static BOARD: Global<Board> = Global::new(Board {
         saved: [[0; 8]; 2],
         phy: 0,
-        smk: false,
         saved_valid: false,
         phy_active: false,
         led_phase: 0,
@@ -55,14 +56,13 @@ mod own {
 
     impl Board {
         fn shift(&self, word: u32) {
-            for b in 0..if self.smk { 4 } else { 2 } {
-                let byte = (word >> if self.smk { b * 8 } else { (1 - b) * 8 }) as u8;
-                for n in (0..8).rev() {
-                    gpio_level(0, 4, byte & 1 << n != 0);
-                    gpio_level(0, 3, true);
-                    sync_cpu();
-                    gpio_level(0, 3, false);
-                }
+            // MSB first within each byte. The SMK-37 clocks its low byte first.
+            let bits = if SMK { word.swap_bytes() } else { word };
+            for n in (0..if SMK { 32 } else { 16 }).rev() {
+                gpio_level(0, 4, bits & 1 << n != 0);
+                gpio_level(0, 3, true);
+                sync_cpu();
+                gpio_level(0, 3, false);
             }
             gpio_level(0, 1, true);
             sync_cpu();
@@ -70,7 +70,7 @@ mod own {
         }
 
         fn dark(&self) {
-            if self.smk {
+            if SMK {
                 if self.phy_active {
                     PHY.set(bit(17) | bit(18));
                 }
@@ -81,113 +81,106 @@ mod own {
                 gpio_level(7, 9, false);
             }
         }
-
-        fn keys(&self) -> u32 {
-            const SMK_WORDS: [u32; 4] = [0xfffe_ffff, 0xefff_ffff, 0xfeff_ffff, 0xf7ff_ffff];
-            const FM_WORDS: [u32; 4] = [0xf7fe, 0xeffd, 0xfbff, 0xff7f];
-            let mut keys = 0;
-            self.dark();
-            for i in 0..4 {
-                self.shift(if self.smk { SMK_WORDS[i] } else { FM_WORDS[i] });
-                hal_delay_us(10);
-                let (port, pin) = if self.smk {
-                    (7, 8)
-                } else {
-                    (0, if i < 2 { 8 } else { 6 })
-                };
-                if !gpio_read(port, pin) {
-                    keys |= 1 << i;
-                }
-            }
-            self.shift(u32::MAX);
-            keys
-        }
-
-        fn wait(&mut self, ms: u32, leds: bool) {
-            for _ in 0..ms {
-                self.dark();
-                if leds {
-                    let phase = self.led_phase;
-                    self.led_phase = phase.wrapping_add(1);
-                    if self.smk {
-                        if !self.phy_active {
-                            PHY.set(0x1000f | bit(17) | bit(18));
-                            self.phy_active = true;
-                        }
-                        let group = phase & 1 != 0;
-                        self.shift(!if group { bit(0) | bit(12) } else { bit(0) });
-                        PHY.clear(bit(if group { 18 } else { 17 }));
-                    } else {
-                        let p = phase % 3;
-                        self.shift(match p {
-                            0 => 0xf7fe,
-                            1 => 0xeffd,
-                            _ => 0xfbff,
-                        });
-                        let (port, pin) = if p == 2 { (0, 10) } else { (7, 9) };
-                        gpio_level(port, pin, true);
-                    }
-                }
-                hal_delay_us(1000);
-            }
-            self.dark();
-            self.shift(u32::MAX);
-        }
     }
 
     #[unsafe(no_mangle)]
-    pub extern "C" fn board_init(smk: bool) {
+    pub extern "C" fn board_init() {
         let b = board();
-        b.smk = smk;
         b.led_phase = 0;
         b.phy_active = false;
-        for (saved, port) in b.saved.iter_mut().zip(PORTS) {
-            for (slot, offset) in saved.iter_mut().zip(OFFSETS) {
-                *slot = gpio(port, offset).read();
+        for (p, saved) in b.saved.iter_mut().enumerate() {
+            let port = p as u32 * 7;
+            for (i, slot) in saved.iter_mut().enumerate() {
+                *slot = gpio(port, saved_offset(i)).read();
             }
         }
-        b.phy = PHY.read();
+        if SMK {
+            b.phy = PHY.read();
+        }
         b.saved_valid = true;
-        gpio_output(0, 1, false);
-        gpio_output(0, 3, false);
-        gpio_output(0, 4, false);
-        if smk {
-            gpio_output(0, 0, false);
+        // Drive the shift register, then PA0 on SMK-37 or the FM-1 matrix enable on PA2.
+        for pin in [1u8, 3, 4, if SMK { 0 } else { 2 }] {
+            gpio_output(0, pin as u32, false);
+        }
+        if SMK {
             gpio_input(7, 8, true, false);
         } else {
-            // PA2 also enables the FM-1 key matrix; what was saved preserves its state.
-            gpio_output(0, 2, false);
             gpio_input(0, 6, true, false);
             gpio_input(0, 8, true, false);
-            gpio_output(0, 9, false);
-            gpio_output(0, 10, false);
-            gpio_output(7, 6, false);
-            gpio_output(7, 9, false);
+            for (port, pin) in [(0u8, 9u8), (0, 10), (7, 6), (7, 9)] {
+                gpio_output(port as u32, pin as u32, false);
+            }
+        }
+        b.dark();
+        b.shift(u32::MAX);
+    }
+
+    const FM_WORDS: [u16; 4] = [0xf7fe, 0xeffd, 0xfbff, 0xff7f];
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn board_keys() -> u32 {
+        const SMK_BITS: [u8; 4] = [16, 28, 24, 27];
+        let b = board();
+        let mut keys = 0;
+        b.dark();
+        for i in 0..4 {
+            b.shift(if SMK {
+                !bit(SMK_BITS[i] as u32)
+            } else {
+                FM_WORDS[i] as u32
+            });
+            hal_delay_us(10);
+            let (port, pin) = if SMK {
+                (7, 8)
+            } else {
+                (0, if i < 2 { 8 } else { 6 })
+            };
+            if !gpio_read(port, pin) {
+                keys |= 1 << i;
+            }
+        }
+        b.shift(u32::MAX);
+        keys
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn board_wait(ms: u32, leds: bool) {
+        let b = board();
+        for _ in 0..ms {
+            b.dark();
+            if leds {
+                let phase = b.led_phase;
+                b.led_phase = phase.wrapping_add(1);
+                if SMK {
+                    if !b.phy_active {
+                        PHY.set(0x1000f | bit(17) | bit(18));
+                        b.phy_active = true;
+                    }
+                    let group = phase & 1 != 0;
+                    b.shift(!if group { bit(0) | bit(12) } else { bit(0) });
+                    PHY.clear(bit(if group { 18 } else { 17 }));
+                } else {
+                    let p = phase % 3;
+                    b.shift(FM_WORDS[p as usize] as u32);
+                    let (port, pin) = if p == 2 { (0, 10) } else { (7, 9) };
+                    gpio_level(port, pin, true);
+                }
+            }
+            hal_delay_us(1000);
         }
         b.dark();
         b.shift(u32::MAX);
     }
 
     #[unsafe(no_mangle)]
-    pub extern "C" fn board_keys() -> u32 {
-        board().keys()
-    }
-
-    #[unsafe(no_mangle)]
-    pub extern "C" fn board_wait(ms: u32, leds: bool) {
-        board().wait(ms, leds)
-    }
-
-    #[unsafe(no_mangle)]
     pub extern "C" fn board_hold(key: u32, ms: u32) -> bool {
-        let b = board();
-        if b.keys() & key == 0 {
+        if board_keys() & key == 0 {
             return false;
         }
         let (mut missing, mut elapsed) = (0, 0);
         while elapsed < ms {
-            b.wait(20, false);
-            if b.keys() & key != 0 {
+            board_wait(20, false);
+            if board_keys() & key != 0 {
                 missing = 0;
             } else {
                 missing += 1;
@@ -208,12 +201,13 @@ mod own {
         }
         b.dark();
         b.shift(u32::MAX);
-        for (saved, port) in b.saved.iter().zip(PORTS) {
-            for (&value, offset) in saved.iter().zip(OFFSETS) {
-                gpio(port, offset).write(value);
+        for (p, saved) in b.saved.iter().enumerate() {
+            let port = p as u32 * 7;
+            for (i, &value) in saved.iter().enumerate() {
+                gpio(port, saved_offset(i)).write(value);
             }
         }
-        if b.phy_active {
+        if SMK && b.phy_active {
             PHY.write(b.phy);
         }
         b.phy_active = false;

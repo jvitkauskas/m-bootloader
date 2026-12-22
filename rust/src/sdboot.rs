@@ -26,9 +26,7 @@ const READ_ERROR: Text = text!("SD READ ERROR");
 const BAD_MENU: Text = text!("BAD MENU.BIN");
 type Block = [u8; 512];
 
-#[repr(align(4))]
 struct Card {
-    block: Block,
     /// High capacity: addressed by sector.
     hc: bool,
     fat_lba: u32,
@@ -38,7 +36,6 @@ struct Card {
 }
 
 static CARD: Global<Card> = Global::new(Card {
-    block: [0; 512],
     hc: false,
     fat_lba: 0,
     data_lba: 0,
@@ -149,26 +146,23 @@ impl Card {
         r == 0
     }
 
-    fn read_cluster_sector(&mut self, c: u32, s: u32) -> bool {
-        rd(
-            self.hc,
-            self.data_lba + (c - 2) * self.spc + s,
-            &mut self.block,
-        )
+    fn lba(&self, c: u32, s: u32) -> u32 {
+        self.data_lba + (c - 2) * self.spc + s
     }
 
-    fn next(&mut self, c: u32) -> u32 {
-        if !rd(self.hc, self.fat_lba + c / 128, &mut self.block) {
+    fn next(&self, c: u32, block: &mut Block) -> u32 {
+        if !rd(self.hc, self.fat_lba + c / 128, block) {
             return 0;
         }
         let at = (c % 128 * 4) as usize;
-        u32::from_le_bytes(self.block[at..at + 4].try_into().unwrap()) & 0x0fff_ffff
+        u32::from_le_bytes(block[at..at + 4].try_into().unwrap()) & 0x0fff_ffff
     }
 
     /// Finds an 8.3 name in a directory; `kind` is the entry's folder and volume-label bits. The entry's first cluster
     /// and size go to `found`.
     fn find(
-        &mut self,
+        &self,
+        block: &mut Block,
         mut c: u32,
         name: &[u8; 11],
         kind: u8,
@@ -176,10 +170,10 @@ impl Card {
     ) -> Option<Text> {
         while cluster_ok(c) {
             for s in 0..self.spc {
-                if !self.read_cluster_sector(c, s) {
+                if !rd(self.hc, self.lba(c, s), block) {
                     return Some(READ_ERROR);
                 }
-                for entry in self.block.as_chunks::<32>().0 {
+                for entry in block.as_chunks::<32>().0 {
                     if entry[0] == 0 {
                         return Some(NO_MENU);
                     }
@@ -192,33 +186,34 @@ impl Card {
                     }
                 }
             }
-            c = self.next(c);
+            c = self.next(c, block);
         }
         Some(NO_MENU)
     }
 
-    fn load(&mut self) -> Option<Text> {
+    fn load(&mut self, block: &mut Block) -> Option<Text> {
         let mut base = 0;
-        if !rd(self.hc, 0, &mut self.block) || le16(&self.block, 510) != 0xaa55 {
+        if !rd(self.hc, 0, block) || le16(block, 510) != 0xaa55 {
             return Some(text!("NO SD CARD"));
         }
-        if le16(&self.block, 11) != 512 {
-            base = le32(&self.block, 454);
-            if !rd(self.hc, base, &mut self.block) {
+        if le16(block, 11) != 512 {
+            base = le32(block, 454);
+            if !rd(self.hc, base, block) {
                 return Some(READ_ERROR);
             }
         }
-        let b = &self.block;
+        let b = &*block;
         if le16(b, 11) != 512 || le16(b, 17) != 0 || b[13] == 0 {
             return Some(text!("SD NOT FAT32"));
         }
         self.spc = b[13] as u32;
         self.fat_lba = base + le16(b, 14) as u32;
         self.data_lba = self.fat_lba + (b[16] as u32) * le32(b, 36);
+        let root = le32(b, 44);
         let mut found = (0, 0);
         let error = self
-            .find(le32(b, 44), b"MBOOT      ", 0x10, &mut found)
-            .or_else(|| self.find(found.0, b"MENU    BIN", 0, &mut found));
+            .find(block, root, b"MBOOT      ", 0x10, &mut found)
+            .or_else(|| self.find(block, found.0, b"MENU    BIN", 0, &mut found));
         if error.is_some() {
             return error;
         }
@@ -242,14 +237,14 @@ impl Card {
                 let Some(block) = blocks.next() else {
                     break 'file;
                 };
-                if !rd(self.hc, self.data_lba + (c - 2) * self.spc + s, block) {
+                if !rd(self.hc, self.lba(c, s), block) {
                     return Some(READ_ERROR);
                 }
             }
             if blocks.len() == 0 {
                 break;
             }
-            c = self.next(c);
+            c = self.next(c, block);
         }
         let (body, trailer) = image[..size as usize].split_at(size as usize - 8);
         let trailer: &[u8; 8] = trailer.try_into().unwrap();
@@ -290,13 +285,14 @@ pub fn sd_probe(lsb_mhz: u32) -> bool {
 }
 
 /// Loads and calls /MBOOT/MENU.BIN; None when stage 2 returned, else what failed (for the menu).
-pub fn sd_stage2(lsb_mhz: u32) -> Option<Text> {
+pub fn sd_stage2(lsb_mhz: u32, block: &mut Block) -> Option<Text> {
+    // Safety: as in sd_probe. The caller lends one sector of its work buffer.
     let card = unsafe { CARD.get() };
     session_open(lsb_mhz);
     let mut error = Some(text!("NO SD CARD"));
     if card.init() {
         SPI1_BAUD.write(lsb_mhz / 4 - 1);
-        error = card.load();
+        error = card.load(block);
     }
     session_close();
     if error.is_some() {
@@ -320,6 +316,6 @@ pub mod test {
     }
 
     pub fn sd_test_load() -> Option<Text> {
-        unsafe { CARD.get() }.load()
+        unsafe { CARD.get() }.load(&mut [0; 512])
     }
 }

@@ -169,16 +169,16 @@ skips the model and version checks.
 ## Build
 
 You need Python 3, GNU Make, Rust with cargo for the tests and tools (and the C compiler that Rust links with), the
-[pi32v2 LLVM toolchain](https://github.com/jvitkauskas/pi32v2-llvm) release `pi32v2-23.1.7-2`, and the
-[pi32v2 Rust compiler](https://github.com/jvitkauskas/pi32v2-rust) release `pi32v2-1.100.0-1`, which is built on
-that toolchain's LLVM (release `pi32v2-23.1.6-2`). Nothing from JieLi is needed. On Linux x86-64:
+[pi32v2 LLVM toolchain](https://github.com/jvitkauskas/pi32v2-llvm) release `pi32v2-23.1.8-4`, and the
+[pi32v2 Rust compiler](https://github.com/jvitkauskas/pi32v2-rust) release `pi32v2-1.100.1-3`, which is built on
+the same LLVM revision. Nothing from JieLi is needed. On Linux x86-64:
 
 ```sh
-curl -fLo toolchain.tar.xz https://github.com/jvitkauskas/pi32v2-llvm/releases/download/pi32v2-23.1.7-2/pi32v2-llvm-23.1.7-2-linux-x64.tar.xz
-echo 'cf889baf870ab959609343ba42bb5141dca731ed4fde96a24d8e8a97258a4257  toolchain.tar.xz' | sha256sum -c
+curl -fLo toolchain.tar.xz https://github.com/jvitkauskas/pi32v2-llvm/releases/download/pi32v2-23.1.8-4/pi32v2-llvm-23.1.8-4-linux-x64.tar.xz
+echo '9139a1a850f2af8a25539ebe57a7aa9e8c43c4de681c036d83037bd9eac4d9f4  toolchain.tar.xz' | sha256sum -c
 mkdir toolchain && tar -xJf toolchain.tar.xz -C toolchain --strip-components=1
-curl -fLo pi32v2-rust.tar.xz https://github.com/jvitkauskas/pi32v2-rust/releases/download/pi32v2-1.100.0-1/pi32v2-rust-1.100.0-1-linux-x64.tar.xz
-echo 'efc89e3cd13b38a22d6698b3d965c0a754bda31c0299afc9b4d73f0a73595690  pi32v2-rust.tar.xz' | sha256sum -c
+curl -fLo pi32v2-rust.tar.xz https://github.com/jvitkauskas/pi32v2-rust/releases/download/pi32v2-1.100.1-3/pi32v2-rust-1.100.1-3-linux-x64.tar.xz
+echo '149f4842f2f54000f0c86f532b61c8c7eb867c74f65f299ff436332a29bf4113  pi32v2-rust.tar.xz' | sha256sum -c
 mkdir pi32v2-rust && tar -xJf pi32v2-rust.tar.xz -C pi32v2-rust --strip-components=1
 cargo install --locked --git https://github.com/exoticorn/upkr --rev a9e56d9d50d1f64cab7590f2c584a12b173e7715 upkr
 make
@@ -190,8 +190,8 @@ packages for Linux arm64 and macOS, with their checksums in `SHA256SUMS`. `make 
 LLVM, as the linker generates the code from the compiler's bitcode. The build compiles Rust's `core` library itself,
 with cargo, from the sources in the compiler's package.
 
-The Rust is built at `opt-level=z` with an inlining option that these toolchain releases have
-([rust/PORT.md](rust/PORT.md)). `make RUST_OPT=s` builds it without the option, about 1% bigger.
+The default `opt-level=z` build tunes inlining and optimises each boot stage separately
+([rust/PORT.md](rust/PORT.md)). `make RUST_OPT=s` skips those tuning flags.
 
 | Output | What |
 |---|---|

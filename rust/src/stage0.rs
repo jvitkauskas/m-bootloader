@@ -17,7 +17,6 @@ mod own {
     use crate::hw::{Reg, Retained, sync_cpu};
     use crate::platform::{hal_clock_a, hal_early, hal_fault, hal_reset, p33_read, p33_write};
 
-    const SMK: bool = cfg!(smk);
     /// Restarts the chip in its ROM's USB download mode (§4.2).
     #[unsafe(no_mangle)]
     pub extern "C" fn rom_download() -> ! {
@@ -111,7 +110,7 @@ mod own {
         if !apply_config() {
             rom_download();
         }
-        board_init(SMK);
+        board_init();
         if board_hold(KEY_RECOVERY, 1000) {
             rom_download();
         }
