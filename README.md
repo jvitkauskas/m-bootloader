@@ -169,16 +169,16 @@ skips the model and version checks.
 ## Build
 
 You need Python 3, GNU Make, Rust with cargo for the tests and tools (and the C compiler that Rust links with), the
-[pi32v2 LLVM toolchain](https://github.com/jvitkauskas/pi32v2-llvm) release `pi32v2-23.1.8-3`, and the
-[pi32v2 Rust compiler](https://github.com/jvitkauskas/pi32v2-rust) release `pi32v2-1.100.1-2`, which is built on
+[pi32v2 LLVM toolchain](https://github.com/jvitkauskas/pi32v2-llvm) release `pi32v2-23.1.8-4`, and the
+[pi32v2 Rust compiler](https://github.com/jvitkauskas/pi32v2-rust) release `pi32v2-1.100.1-3`, which is built on
 the same LLVM revision. Nothing from JieLi is needed. On Linux x86-64:
 
 ```sh
-curl -fLo toolchain.tar.xz https://github.com/jvitkauskas/pi32v2-llvm/releases/download/pi32v2-23.1.8-3/pi32v2-llvm-23.1.8-3-linux-x64.tar.xz
-echo '8d4a54492e2bff33bc9418750c7beba26faa4363df3eb2faab69240d8273488a  toolchain.tar.xz' | sha256sum -c
+curl -fLo toolchain.tar.xz https://github.com/jvitkauskas/pi32v2-llvm/releases/download/pi32v2-23.1.8-4/pi32v2-llvm-23.1.8-4-linux-x64.tar.xz
+echo '9139a1a850f2af8a25539ebe57a7aa9e8c43c4de681c036d83037bd9eac4d9f4  toolchain.tar.xz' | sha256sum -c
 mkdir toolchain && tar -xJf toolchain.tar.xz -C toolchain --strip-components=1
-curl -fLo pi32v2-rust.tar.xz https://github.com/jvitkauskas/pi32v2-rust/releases/download/pi32v2-1.100.1-2/pi32v2-rust-1.100.1-2-linux-x64.tar.xz
-echo '47f5ca30e782e077edfa2c35177d3cbc8082d69b23755cd092b22050c9df9af1  pi32v2-rust.tar.xz' | sha256sum -c
+curl -fLo pi32v2-rust.tar.xz https://github.com/jvitkauskas/pi32v2-rust/releases/download/pi32v2-1.100.1-3/pi32v2-rust-1.100.1-3-linux-x64.tar.xz
+echo '149f4842f2f54000f0c86f532b61c8c7eb867c74f65f299ff436332a29bf4113  pi32v2-rust.tar.xz' | sha256sum -c
 mkdir pi32v2-rust && tar -xJf pi32v2-rust.tar.xz -C pi32v2-rust --strip-components=1
 cargo install --locked --git https://github.com/exoticorn/upkr --rev a9e56d9d50d1f64cab7590f2c584a12b173e7715 upkr
 make

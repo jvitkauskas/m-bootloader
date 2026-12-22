@@ -44,14 +44,14 @@ Every other test is as it was, and links the Rust through `include/*.h`.
 One crate, `rust/src/lib.rs`, compiled once for each image with the `--cfg` names the Makefile gives it (`stage0`,
 `stage1`, `smk`, `ram_stage`, ...). It needs:
 
-- **pi32v2 LLVM `23.1.8-3`** (`TOOLCHAIN=`). Release 2.4 used 23.1.5-5. Releases 3.0 and 3.1 used 23.1.6-2.
+- **pi32v2 LLVM `23.1.8-4`** (`TOOLCHAIN=`). Release 2.4 used 23.1.5-5. Releases 3.0 and 3.1 used 23.1.6-2.
   LLVM 23.1.7-2 produced byte-identical images for 3.1 with the same Rust compiler.
-- **The pi32v2 Rust compiler `1.100.1-2`** (`PI32V2_RUST=`), a release of
-  [pi32v2-rust](https://github.com/jvitkauskas/pi32v2-rust) built on LLVM 23.1.8-3.
+- **The pi32v2 Rust compiler `1.100.1-3`** (`PI32V2_RUST=`), a release of
+  [pi32v2-rust](https://github.com/jvitkauskas/pi32v2-rust) built on LLVM 23.1.8-4.
 - **cargo**, to build `core` from the compiler's sources once (`rust/sysroot`), and any recent rustc for the tests.
 
 ```sh
-make TOOLCHAIN=<pi32v2-llvm 23.1.8-3> PI32V2_RUST=<pi32v2-rust 1.100.1-2> test
+make TOOLCHAIN=<pi32v2-llvm 23.1.8-4> PI32V2_RUST=<pi32v2-rust 1.100.1-3> test
 ```
 
 CI (`.github/workflows/build.yml`) downloads both releases and checks them against their checksums.
@@ -121,6 +121,22 @@ keeps its own buffer because sending can poll USB and receive another message.
 Compared with the same build using the original 512-byte SD buffer and 640-byte MIDI transmit buffer,
 sharing frees 1,032 bytes of linked RAM on each board. It adds 34 bytes to the boot payload on FM-1 and
 43 on SMK-37.
+
+### LLVM 23.1.8-4 and pi32v2 Rust 1.100.1-3
+
+These are **free bytes** before and after upgrading from LLVM 23.1.8-3 and pi32v2 Rust 1.100.1-2.
+Both clean builds used `fdfbcaf`, boot version `3.1-fdfbcaf`, the default `RUST_OPT=z` flags and Upkr `a9e56d9`.
+
+| Space | FM-1 before | FM-1 after | SMK-37 before | SMK-37 after |
+|---|---:|---:|---:|---:|
+| Boot payload | 2,939 | 2,928 | 2,452 | 2,445 |
+| RAM for code and data | 4,816 | 4,864 | 4,112 | 4,168 |
+| M-UPGRADE installer stream | 2,896 | 2,877 | 2,274 | 2,277 |
+
+Stage 0 shrank by 8 bytes on each board. Unpacked stage 1 shrank by 36 bytes on FM-1 and 48 on SMK-37,
+but packed stage 1 grew by 19 and 15 bytes respectively. The boot payload therefore grew by 11 bytes on
+FM-1 and 7 on SMK-37. The standalone RAM stage shrank by 16 bytes on both boards and each flash loader
+shrank by 52 bytes.
 
 ### Release 3.0
 
